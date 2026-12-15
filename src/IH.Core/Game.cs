@@ -25,6 +25,9 @@ public sealed partial class Game
         MigrateUnitStacks();
         if (S.ContractFormat == 0) { RestoreContracts(); S.ContractFormat = 1; }
         foreach (var player in S.Players) RestoreProgressionQueues(player);
+        foreach (var player in S.Players)
+            if (player.ReputationClaims is { } history)
+                foreach (var claim in history.Events.Where(e => e.Id == 0)) claim.Id = S.NextId++;
         foreach (var proposal in S.Proposals.Where(x => x.Expires == 0))
             proposal.Expires = S.Turn + ProposalTurns;
     }
@@ -115,8 +118,8 @@ public sealed partial class Game
 
     public bool CanEnterTerritory(int pid, int tile)
     {
-        int owner = S.Tiles[tile].Owner;
-        return owner < 0 || owner == pid || AtWar(pid, owner) || AllowsPassage(owner, pid);
+        // Trespassing is a diplomatic incident, not an automatic declaration of war.
+        return Grid.Valid(tile);
     }
 
     public Mover MoverOf(Unit u) => Rules.MoverFor(u.Def, P(u.Owner).Has);
@@ -163,7 +166,7 @@ public sealed partial class Game
 
     public double UnitStr(Unit u) => u.Def.Str * (1 + 0.05 * P(u.Owner).Future[Rules.BranchNano] + P(u.Owner).CivicFx.StrPct / 100.0);
 
-    /// <summary>Missionaries may walk into any territory; everyone else needs peace-time permission.</summary>
+    /// <summary>Crossing a border is allowed at peace; occupying a foreign city or army still requires combat.</summary>
     public bool CanEnter(Unit u, int tile) => u.Def.Role == UnitRole.Missionary || CanEnterTerritory(u.Owner, tile);
     /// <summary>Whether the player has a technology, a social institution or a custom branch node.</summary>
     public bool Knows(Player p, string id) => Rules.Satisfied(id, p.Known, p.Future, p.Civics, p.CivicLevel, p.Nodes);
@@ -173,7 +176,7 @@ public sealed partial class Game
     public bool SameFaith(int a, int b) => StateReligion(a) is var r && r != 0 && r == StateReligion(b);
     public Religion? FoundedBy(int pid) => S.Religions.FirstOrDefault(r => r.Founder == pid);
     public bool BranchUnlocked(Player p, Rules.BranchDef branch)
-        => Rules.BranchUnlocked(branch, Knows(p, Rules.ReligionCivic), p.Nodes, p.BranchCurrent.GetValueOrDefault(branch.Id));
+        => Rules.BranchUnlocked(branch, id => Knows(p, id), p.Nodes, p.BranchCurrent.GetValueOrDefault(branch.Id));
     public bool IsMilitary(Unit u) => u.Def.Role == UnitRole.Military;
     public double Power(int pid) => UnitsOf(pid).Where(IsMilitary).Sum(u => UnitStr(u) * u.Hp / 100.0);
 
@@ -216,15 +219,15 @@ public sealed partial class Game
         if (!p.Alive || p.Neutral) return "Ваша цивилизация уничтожена";
         var kind = c.Kind;
         if (kind is not (CmdType.Respond or CmdType.RespondDefense or CmdType.SetStatAccess or CmdType.WithdrawProposal
-            or CmdType.EndFriendship or CmdType.WaiveClaims))
+            or CmdType.EndFriendship or CmdType.WaiveClaims or CmdType.CancelEndTurn))
         {
             if (!S.Settings.Simultaneous && S.CurrentPlayer != pid) return "Сейчас не ваш ход";
             if (S.Settings.Simultaneous && p.EndedTurn) return "Вы уже завершили ход";
         }
         switch (kind)
         {
-            case CmdType.MoveUnit: return CmdMove(p, c.A, c.B);
-            case CmdType.OfferContract: return CmdOfferContract(p, c.A, c.B, c.S);
+            case CmdType.MoveUnit: return CmdMove(p, c.A, c.B, c.S);
+            case CmdType.OfferContract: return CmdOfferContract(p, c.A, c.B, c.S, c.C);
             case CmdType.ManageContract: return CmdManageContract(p, c.A, (ContractAction)c.B);
             case CmdType.EndFriendship: return CmdEndFriendship(p, c.A);
             case CmdType.WaiveClaims: return CmdWaiveClaims(p, c.A);
@@ -259,7 +262,6 @@ public sealed partial class Game
                 var branch = node == null ? null : Rules.BranchOf(node.Id);
                 if (node == null || branch == null) return "Нет такого узла";
                 if (p.Nodes.Contains(node.Id)) return "Уже освоено";
-                if (!BranchUnlocked(p, branch)) return "Сначала примите институт «Обряды предков»";
                 var missing = node.Requires.Where(r => !Knows(p, r)).ToList();
                 if (missing.Count > 0) return "Сначала нужно: " + string.Join(", ", missing.Select(Rules.RequirementName));
                 p.BranchCurrent[branch.Id] = node.Id; return null;
@@ -301,6 +303,12 @@ public sealed partial class Game
                 Rel(pid, c.A).OpenBorders = false; return null;
             }
             case CmdType.EndTurn: DoEndTurn(p); return null;
+            case CmdType.CancelEndTurn:
+                if (!S.Settings.Simultaneous) return "В последовательной игре завершённый ход уже передан";
+                if (c.A != S.Turn) return "Этот ход уже закончился";
+                if (!p.EndedTurn) return "Вы ещё не завершили ход";
+                p.EndedTurn = false;
+                return null;
             default: return "Неизвестная команда";
         }
     }
@@ -340,7 +348,7 @@ public sealed partial class Game
         });
     }
 
-    private string? CmdMove(Player p, int unitId, int target)
+    private string? CmdMove(Player p, int unitId, int target, string route)
     {
         var u = Own(p, unitId, out var err); if (u == null) return err;
         if (!Grid.Valid(target)) return "Неверная клетка";
@@ -354,9 +362,24 @@ public sealed partial class Game
         }
         if (CiviliansFull(target, u.Def) && At(target)[0].Owner == p.Id)
             return "На клетке уже три ваших гражданских юнита";
-        var path = PathFor(u, target);
+        List<int>? path;
+        if (route.Length > 0)
+        {
+            if (!MovementRoute.TryDecode(route, Grid.Count, out path) || path.Count == 0 || path[^1] != target)
+                return "Неверный маршрут";
+            int previous = u.Tile;
+            foreach (int step in path)
+            {
+                if (!Grid.Nb[previous].Contains(step) || p.KnownTiles[step] == 0
+                    || Rules.MoveCost(S.Tiles[previous], S.Tiles[step], MoverOf(u)) < 0)
+                    return "Маршрут изменился — выберите его заново";
+                previous = step;
+            }
+        }
+        else path = PathFor(u, target);
         if (path == null) return "Туда нет пути";
         SetMoveOrder(u, target);
+        u.Route = path.ToList();
         ContinueGoto(u, path);
         return null;
     }
@@ -366,6 +389,7 @@ public sealed partial class Game
         u.Goto = -1;
         u.AutoExplore = false;
         u.QueuedRangedAttack = false;
+        u.Route.Clear();
     }
 
     private static void SetMoveOrder(Unit u, int target)
@@ -395,14 +419,25 @@ public sealed partial class Game
             else Emit(EventKind.Info, s: $"{u.Def.Name}: цель обстрела больше недоступна.", only: u.Owner);
             return;
         }
-        path ??= PathFor(u, u.Goto);
-        if (path == null) { u.Goto = -1; return; }
-        foreach (int next in path)
+        // Legacy saves have only a destination. Resolve them once, then keep the accepted path.
+        if (u.Route.Count == 0)
         {
-            if (u.Moves <= 0) break;
-            if (!Step(u, next)) { u.Goto = -1; break; }
+            path ??= PathFor(u, u.Goto);
+            if (path == null) { ClearTravelOrder(u); return; }
+            u.Route.AddRange(path);
         }
-        if (u.Tile == u.Goto) u.Goto = -1;
+        while (u.Moves > 0 && u.Route.Count > 0)
+        {
+            int next = u.Route[0];
+            if (!Grid.Nb[u.Tile].Contains(next) || !Step(u, next))
+            {
+                ClearTravelOrder(u);
+                Emit(EventKind.Info, s: $"{u.Def.Name}: движение остановлено. Выберите новый маршрут.", only: u.Owner);
+                return;
+            }
+            u.Route.RemoveAt(0);
+        }
+        if (u.Tile == u.Goto) ClearTravelOrder(u);
     }
 
     /// <summary>Moves one tile (or attacks). Returns true if the unit may keep following its route.</summary>
@@ -460,6 +495,11 @@ public sealed partial class Game
             else RemoveUnit(civ);
         }
         Relocate(u, to);
+        int territory = S.Tiles[to].Owner;
+        if (territory >= 0 && territory != u.Owner && !AtWar(u.Owner, territory)
+            && !AllowsPassage(territory, u.Owner) && S.Tiles[from].Owner != territory)
+            Emit(EventKind.ContractHarm, a: u.Owner, b: territory,
+                s: $"«{P(u.Owner).Name}» вошла на вашу территорию без разрешения. Можно потребовать вывода войск, договориться или объявить войну.", only: territory);
         u.Moves = Math.Max(0, u.Moves - cost);
         u.Fortified = false;
         Emit(EventKind.UnitMoved, u.Id, from, to, tiles: new[] { from, to });
@@ -681,7 +721,6 @@ public sealed partial class Game
         var a = Rules.Action(id);
         if (a == null) return "Нет такого действия";
         var branch = Rules.BranchOfAction(a.Id);
-        if (branch != null && !BranchUnlocked(p, branch)) return "Сначала примите институт «Обряды предков»";
         if (!p.Has(a.Requires)) return "Сначала нужно: " + Rules.RequirementName(a.Requires);
         int wait = p.Cooldowns.GetValueOrDefault(a.Id) - S.Turn;
         if (wait > 0) return $"«{a.Name}» можно повторить через {wait} х.";
@@ -793,7 +832,7 @@ public sealed partial class Game
                 var tile = S.Tiles[spot];
                 bool fits = def.X.Flying || (def.Sea ? tile.IsWater : tile.Passable);
                 if (!fits) return "Здесь призванный юнит не сможет находиться";
-                if (Rules.IsStacked(Rules.Units[type]) && !HasRecruitHousing(p)) return "В державе нет свободного жилья";
+                if (!HasRecruitHousing(p)) return "В державе нет свободного жилья";
                 if (!HasUnitSpace(p.Id, spot, type) || (CityAt(spot) is { } there && there.Owner != p.Id))
                     return "На клетке нет места для призванного юнита";
                 var summoned = AddUnit(p.Id, type, spot);
@@ -877,10 +916,12 @@ public sealed partial class Game
             return "Сначала примите институт «Обряды предков»";
         if (rel == 0) return "В этом городе нет религии, которую мог бы нести миссионер";
         if (p.Faith < Rules.MissionaryFaith) return $"Недостаточно веры (нужно {Rules.MissionaryFaith})";
-        if (!HasUnitSpace(p.Id, city.Tile, Rules.UnitIndex("missionary"))) return "В городе нет места для миссионера";
+        if (UnitProductionError(p, city, Rules.UnitIndex("missionary")) is { } blocked) return blocked;
         p.Faith -= Rules.MissionaryFaith;
+        city.Pop--;
         var u = AddUnit(p.Id, Rules.UnitIndex("missionary"), city.Tile);
         u.Religion = rel; u.Moves = 0;
+        RefreshEconomy(p);
         return null;
     }
 

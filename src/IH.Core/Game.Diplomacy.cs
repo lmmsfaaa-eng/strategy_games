@@ -184,28 +184,32 @@ public sealed partial class Game
         var to = DiplomaticTarget(from, pr.To);
         if (!from.Alive || to == null) return "Предложение уже неактуально";
         var rel = Rel(pr.From, pr.To);
+        if (pr.ReplacesContract != 0 && !S.Contracts.Any(c => c.Terms.Id == pr.ReplacesContract && Matches(c.Terms, pr.From, pr.To)))
+            return "Договор уже изменён или прекращён";
+        if (!ValidWaiver(from, to, pr.Offered, pr.OfferedClaims) || !ValidWaiver(to, from, pr.Requested, pr.RequestedClaims))
+            return "Предлагаемые претензии уже изменились. Составьте новое предложение";
         return pr.Kind switch
         {
             ProposalKind.Peace => rel.AtWar ? null : "Вы не воюете",
             ProposalKind.OpenBorders => rel.AtWar || rel.OpenBorders ? "Сейчас нельзя открыть границы" : null,
             ProposalKind.Alliance => rel.AtWar || Allied(from.Id, to.Id) ? "Сейчас нельзя заключить союз" : null,
             ProposalKind.Trade when !CanTrade(from, to) => "Торговля недоступна во время войны или эмбарго",
-            ProposalKind.Trade => TradeError(from, to, pr.Offered, pr.Requested, checkRequested),
+            ProposalKind.Trade => TradeError(from, to, pr.Offered, pr.Requested, checkRequested, pr.ReplacesContract),
             _ => "Неизвестный вид предложения",
         };
     }
 
-    private string? TradeError(Player from, Player to, TradeSide offered, TradeSide requested, bool checkRequested)
+    private string? TradeError(Player from, Player to, TradeSide offered, TradeSide requested, bool checkRequested, int replacing = 0)
     {
         if (offered.HasFriendship != requested.HasFriendship) return "Дружба должна быть взаимной";
         if (offered.HasFriendship && Rel(from.Id, to.Id).Friendly) return "Дружба уже заключена";
-        if (offered.Clauses.Concat(requested.Clauses).Any(c => c.Kind != (byte)DealKind.Friendship) &&
-            new[] { from.Id, to.Id }.Any(pid => S.Contracts.Count(c => c.Terms.From == pid || c.Terms.To == pid) >= 32))
+        if (offered.Clauses.Concat(requested.Clauses).Any(c => c.Kind is not ((byte)DealKind.Friendship or (byte)DealKind.WaiveClaims)) &&
+            new[] { from.Id, to.Id }.Any(pid => S.Contracts.Count(c => c.Terms.Id != replacing && (c.Terms.From == pid || c.Terms.To == pid)) >= 32))
             return "Слишком много действующих договоров";
-        if (!CanSupplyTrade(from, to, offered, checkRequested))
+        if (!CanSupplyTrade(from, to, offered, checkRequested, replacing))
             return "Предлагаемые активы недоступны или получатель не может их принять";
         if (!checkRequested) return null;
-        if (!CanSupplyTrade(to, from, requested, true) ||
+        if (!CanSupplyTrade(to, from, requested, true, replacing) ||
             (long)from.Gold - offered.Gold + requested.Gold > int.MaxValue ||
             (long)to.Gold - requested.Gold + offered.Gold > int.MaxValue ||
             (long)from.Favor - offered.Favor + requested.Favor > int.MaxValue ||
@@ -214,14 +218,17 @@ public sealed partial class Game
         return null;
     }
 
-    private bool CanSupplyTrade(Player source, Player recipient, TradeSide side, bool verifyRecipient)
+    private bool CanSupplyTrade(Player source, Player recipient, TradeSide side, bool verifyRecipient, int replacing = 0)
     {
         if ((side.Gold > 0 && source.Gold < side.Gold) || (side.Favor > 0 && source.Favor < side.Favor)) return false;
         if (side.Clauses.Any(c => c.Kind == (byte)DealKind.Resource &&
-            (!HasConnectedResource(source, c.Value) || GrantedClauses(source.Id, recipient.Id)
+            (!HasConnectedResource(source, c.Value) || GrantedClauses(source.Id, recipient.Id, replacing)
                 .Any(active => active.Kind == c.Kind && active.Value == c.Value)))) return false;
-        if (side.HasAlliance && Allied(source.Id, recipient.Id)) return false;
-        if (side.Clauses.Any(c => c.Kind == (byte)DealKind.NonAggression) && GuaranteesNonAggression(source.Id, recipient.Id)) return false;
+        if (side.HasAlliance && (Rel(source.Id, recipient.Id).Allied
+            || GrantedClauses(source.Id, recipient.Id, replacing).Concat(GrantedClauses(recipient.Id, source.Id, replacing))
+                .Any(c => c.Kind == (byte)DealKind.Alliance))) return false;
+        if (side.Clauses.Any(c => c.Kind == (byte)DealKind.NonAggression)
+            && GrantedClauses(source.Id, recipient.Id, replacing).Any(c => c.Kind == (byte)DealKind.NonAggression)) return false;
         if (side.Luxury != 0 && (!HasConnectedResource(source, side.Luxury)
             || S.LuxuryAgreements.Any(x => x.From == source.Id && x.To == recipient.Id && x.Resource == side.Luxury && x.Expires > S.Turn)))
             return false;
@@ -263,6 +270,8 @@ public sealed partial class Game
                 Emit(EventKind.Info, s: $"«{a.Name}» заключает с вами оборонительный союз", only: b.Id);
                 break;
             case ProposalKind.Trade:
+                if (pr.Offered.Clauses.Any(c => c.Kind == (byte)DealKind.WaiveClaims)) WaiveClaims(a, b, pr.OfferedClaims);
+                if (pr.Requested.Clauses.Any(c => c.Kind == (byte)DealKind.WaiveClaims)) WaiveClaims(b, a, pr.RequestedClaims);
                 if (pr.Offered.HasFriendship) rel.Friendly = true;
                 a.Gold += pr.Requested.Gold - pr.Offered.Gold;
                 b.Gold += pr.Offered.Gold - pr.Requested.Gold;

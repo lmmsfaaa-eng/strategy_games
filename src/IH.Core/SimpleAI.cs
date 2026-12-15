@@ -165,6 +165,18 @@ public static class SimpleAI
             if ((pr.Offered.HasAlliance || pr.Requested.HasAlliance) && !CanAlly()) return false;
             long cost = Value(pr.Requested, false);
             long benefit = Value(pr.Offered, true);
+            if (pr.ReplacesContract != 0)
+            {
+                var previous = g.S.Contracts.FirstOrDefault(c => c.Terms.Id == pr.ReplacesContract);
+                if (previous == null) return false;
+                DealClause[] Remaining(IEnumerable<DealClause> clauses) => clauses
+                    .Where(c => c.Turns == 0 || previous.Terms.Started + c.Turns > g.S.Turn)
+                    .Select(c => new DealClause { Kind = c.Kind, Value = c.Value,
+                        Turns = c.Turns == 0 ? 0 : previous.Terms.Started + c.Turns - g.S.Turn }).ToArray();
+                var incoming = new TradeSide { Clauses = Remaining(previous.Terms.From == ai.Id ? previous.Terms.Requested : previous.Terms.Offered) };
+                var outgoing = new TradeSide { Clauses = Remaining(previous.Terms.From == ai.Id ? previous.Terms.Offered : previous.Terms.Requested) };
+                if (benefit - cost < Value(incoming, true) - Value(outgoing, false)) return false;
+            }
             long firstPayment = pr.Requested.Gold + pr.Requested.Clauses
                 .Where(c => c.Kind == (byte)DealKind.GoldPerTurn).Sum(c => (long)c.Value);
             return (firstPayment == 0 || ai.Gold - firstPayment + pr.Offered.Gold >= 20)
@@ -253,7 +265,7 @@ public static class SimpleAI
 
         foreach (var c in cities)
         {
-            bool hasRecruitHousing = g.HasRecruitHousing(p);
+            bool hasRecruitHousing = c.Pop >= 2 && g.HousingUsed(p) <= cities.Sum(g.CityHousingCapacity);
             string? current = c.Queue.FirstOrDefault();
             bool blockedRecruitment = !hasRecruitHousing && current?.StartsWith("u:", StringComparison.Ordinal) == true
                 && Rules.UnitIndex(current[2..]) is int queued && queued >= 0 && Rules.IsStacked(Rules.Units[queued]);

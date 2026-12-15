@@ -262,17 +262,24 @@ public partial class GameScreen
             string title = kind switch
             {
                 ProposalKind.Peace => "Мир", ProposalKind.OpenBorders => "Открытые границы",
-                ProposalKind.Alliance => "Оборонительный союз", _ => TradeTerms.IntentName(TradeTerms.Intent(pr.Offered, pr.Requested)),
+                ProposalKind.Alliance => "Оборонительный союз", _ => pr.ReplacesContract != 0 ? "Изменение договора" : TradeTerms.IntentName(TradeTerms.Intent(pr.Offered, pr.Requested)),
             };
             var card = Ui.V(6, Ui.Lbl($"{title} · {W.PlayerName(incoming ? pr.From : pr.To)}", 16, Ui.Gold, true),
                 Ui.Lbl($"{(incoming ? "Входящее" : "Отправлено")} · до хода {pr.Expires}", 12, Ui.Dim));
             if (kind == ProposalKind.Trade)
             {
+                if (pr.ReplacesContract != 0) card.AddChild(Ui.Wrap(AmendmentSummary(pr), _wrapW - 26, 13, Ui.Gold));
                 card.AddChild(Ui.Wrap("Вы отдаёте · " + DescribeTradeSide(incoming ? pr.Requested : pr.Offered), _wrapW - 26, 13));
                 card.AddChild(Ui.Wrap("Вы получаете · " + DescribeTradeSide(incoming ? pr.Offered : pr.Requested), _wrapW - 26, 13));
             }
-            card.AddChild(incoming ? OfferButtons(pr) : Ui.H(6, Ui.Btn("Отозвать",
-                () => Net.SendCommand(CmdType.WithdrawProposal, pr.Id))));
+            if (incoming) card.AddChild(OfferButtons(pr));
+            else
+            {
+                var actions = Ui.H(6, Ui.Btn("Отозвать", () => Net.SendCommand(CmdType.WithdrawProposal, pr.Id)));
+                if (kind == ProposalKind.Trade)
+                    actions.AddChild(Ui.Btn("Изменить условия", () => ShowTradeComposer(pr.To, pr)));
+                card.AddChild(actions);
+            }
             Add(Ui.Card(card));
         }
     }
@@ -285,7 +292,7 @@ public partial class GameScreen
             close?.Invoke();
         }
         var row = Ui.Flow(6);
-        row.AddChild(Ui.Btn("Принять", () => Respond(true), variation: "Primary"));
+        row.AddChild(Ui.Btn(proposal.ReplacesContract != 0 ? "Принять изменения" : "Принять", () => Respond(true), variation: "Primary"));
         row.AddChild(Ui.Btn("Отклонить", () => Respond(false)));
         if (proposal.Kind == (byte)ProposalKind.Trade)
             row.AddChild(Ui.Btn("Встречное предложение", () => { close?.Invoke(); ShowTradeComposer(proposal.From, proposal); }));
@@ -307,6 +314,11 @@ public partial class GameScreen
             parent.QueueFree();
         }
         var actions = Ui.Flow(6);
+        actions.AddChild(Ui.Btn("Изменить условия", () =>
+        {
+            parent.QueueFree();
+            ShowTradeComposer(sender ? contract.To : contract.From, amendment: contract);
+        }, "Старый договор действует до принятия новой редакции"));
         if (contract.EndRequestedBy == W.MyId) actions.AddChild(Ui.Lbl("Ожидаем ответа", 12, Ui.Dim));
         else if (contract.EndRequestedBy >= 0)
         {
@@ -331,6 +343,15 @@ public partial class GameScreen
 
     private void HandleContractNotice(EventDto item)
     {
+        if (item.Type == EventKind.WarDeclared && item.B == W.MyId)
+        {
+            var notice = new AcceptDialog { Title = "Вам объявлена война", DialogText = $"«{W.PlayerName(item.A)}» объявила вам войну!", OkButtonText = "Понятно" };
+            AddChild(notice);
+            notice.Confirmed += notice.QueueFree;
+            notice.Canceled += notice.QueueFree;
+            notice.PopupCentered();
+            return;
+        }
         if (item.Type == EventKind.ContractBreach) { Toast(item.S, true); return; }
         if (item.Type is not (EventKind.ContractOffer or EventKind.ContractGift or EventKind.ContractHarm)) return;
         var dialog = new AcceptDialog
@@ -342,9 +363,10 @@ public partial class GameScreen
         {
             var pr = W.Me.Proposals.FirstOrDefault(p => p.Id == item.A && p.To == W.MyId);
             if (pr == null) { dialog.QueueFree(); return; }
-            dialog.Title = TradeTerms.IntentName(TradeTerms.Intent(pr.Offered, pr.Requested));
+            dialog.Title = pr.ReplacesContract != 0 ? "Изменение договора" : TradeTerms.IntentName(TradeTerms.Intent(pr.Offered, pr.Requested));
             dialog.AddChild(Ui.V(7,
                 Ui.Lbl(W.PlayerName(pr.From), 16, Ui.Gold, true),
+                Ui.Wrap(pr.ReplacesContract != 0 ? AmendmentSummary(pr) : "", 420, 13, Ui.Gold),
                 Ui.Wrap("Вы отдаёте: " + DescribeTradeSide(pr.Requested), 420, 13),
                 Ui.Wrap("Вы получаете: " + DescribeTradeSide(pr.Offered), 420, 13),
                 OfferButtons(pr, dialog.QueueFree)));
@@ -354,6 +376,16 @@ public partial class GameScreen
         dialog.Confirmed += dialog.QueueFree;
         dialog.Canceled += dialog.QueueFree;
         dialog.PopupCentered();
+    }
+
+    private string AmendmentSummary(ProposalDto proposal)
+    {
+        var old = W.Me.Contracts.FirstOrDefault(c => c.Id == proposal.ReplacesContract);
+        if (old == null) return "Прежний договор уже прекращён или изменён. Это предложение недействительно.";
+        var offered = old.From == W.MyId ? old.Offered : old.Requested;
+        var received = old.From == W.MyId ? old.Requested : old.Offered;
+        string Describe(DealClause[] clauses) => clauses.Length == 0 ? "—" : string.Join(", ", clauses.Select(TradeTerms.ClauseName));
+        return $"Новая редакция полностью заменит договор №{old.Id}.\nСейчас вы предоставляете: {Describe(offered)}.\nСейчас получаете: {Describe(received)}.\nПосле согласия действуют только новые условия ниже; их сроки начинаются заново.";
     }
 
     private static string DescribeTradeSide(TradeSide side)
@@ -367,7 +399,7 @@ public partial class GameScreen
         return terms.Count == 0 ? "—" : string.Join(", ", terms);
     }
 
-    private void ShowTradeComposer(int pid, ProposalDto? counter = null)
+    private void ShowTradeComposer(int pid, ProposalDto? counter = null, ContractDto? amendment = null)
     {
         if (!W.Players.TryGetValue(pid, out var nation) || !nation.Met || pid == W.MyId) return;
         var dialog = new AcceptDialog
@@ -380,16 +412,24 @@ public partial class GameScreen
         bool blocked = nation.AtWar || nation.Embargo || nation.Embargoed;
         var friendship = new CheckButton { Text = "Дружба", ButtonPressed = counter?.Offered.HasFriendship == true,
             Visible = !nation.Friendly, Disabled = blocked, TooltipText = "+1 одобрение за ход каждой державе. Можно прекратить в любой момент." };
-        var yours = TradeEditor("Вы отдаёте", false, counter?.Requested, friendship, out var readOffered);
-        var theirs = TradeEditor("Вы получаете", true, counter?.Offered, friendship, out var readRequested);
+        bool own = counter?.From == W.MyId;
+        TradeSide? offeredPreset = own ? counter?.Offered : counter?.Requested;
+        TradeSide? requestedPreset = own ? counter?.Requested : counter?.Offered;
+        if (amendment != null)
+        {
+            offeredPreset = new TradeSide { Clauses = amendment.From == W.MyId ? amendment.Offered : amendment.Requested };
+            requestedPreset = new TradeSide { Clauses = amendment.From == W.MyId ? amendment.Requested : amendment.Offered };
+        }
+        int amendmentId = amendment?.Id ?? counter?.ReplacesContract ?? 0;
+        var yours = TradeEditor("Вы отдаёте", false, offeredPreset, friendship, nation.HasClaim, out var readOffered);
+        var theirs = TradeEditor("Вы получаете", true, requestedPreset, friendship, nation.TheyHaveClaim, out var readRequested);
         var send = new Button { Text = "Обмен", ThemeTypeVariation = "Primary" };
         var center = Ui.V(6, send, friendship);
         var columns = Ui.H(10, yours, new VSeparator(), center, new VSeparator(), theirs);
         var status = Ui.Wrap("", 540, 13, Ui.Dim);
         var content = Ui.V(10, columns, status);
         if (nation.Friendly) content.AddChild(Ui.Btn("Прекратить дружбу", () => SendOther(CmdType.EndFriendship), "Без штрафа"));
-        if (nation.HasClaim) content.AddChild(Ui.Btn("Отказаться от претензий", () => SendOther(CmdType.WaiveClaims),
-            "Снять влияние нарушений перед вашей державой на порядочность контрагента"));
+        if (amendmentId != 0) content.AddChild(Ui.Wrap("Старый договор действует до принятия изменений. Новые сроки отсчитываются с принятия редакции.", 600, 12, Ui.Dim));
         foreach (var contract in W.Me.Contracts.Where(c => c.From == pid || c.To == pid))
             content.AddChild(ContractCard(contract, dialog));
         var scroll = new ScrollContainer { HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled,
@@ -402,7 +442,7 @@ public partial class GameScreen
         void RefreshAction()
         {
             var intent = TradeTerms.Intent(readOffered(), readRequested());
-            send.Text = TradeTerms.IntentName(intent);
+            send.Text = amendmentId != 0 ? "Предложить изменения" : TradeTerms.IntentName(intent);
             send.Disabled = blocked || seq >= 0 || intent == TradeIntent.Empty;
         }
         foreach (var editor in new[] { yours, theirs })
@@ -442,7 +482,7 @@ public partial class GameScreen
                 return;
             }
             status.Text = "Отправляем предложение…";
-            seq = Net.SendCommand(CmdType.OfferContract, pid, counter?.Id ?? 0, s: TradeTerms.Encode(offered, requested));
+            seq = Net.SendCommand(CmdType.OfferContract, pid, counter?.Id ?? 0, amendmentId, s: TradeTerms.Encode(offered, requested));
             RefreshAction();
         }
         void SendOther(CmdType command)
@@ -457,7 +497,7 @@ public partial class GameScreen
         dialog.PopupCentered(new Vector2I(700, 315));
     }
 
-    private Control TradeEditor(string title, bool request, TradeSide? initial, CheckButton friendship, out Func<TradeSide> read)
+    private Control TradeEditor(string title, bool request, TradeSide? initial, CheckButton friendship, bool canWaive, out Func<TradeSide> read)
     {
         var panel = Ui.V(6, Ui.Lbl(title, 16, Ui.Gold, true));
         panel.SizeFlagsHorizontal = SizeFlags.ExpandFill;
@@ -533,6 +573,7 @@ public partial class GameScreen
         Term("passage", "Право прохода", passageDuration, Preset(DealKind.Passage) != null);
         Term("alliance", "Оборонительный союз", allianceDuration, Preset(DealKind.Alliance) != null);
         Term("guarantee", "Гарантия ненападения", guaranteeDuration, Preset(DealKind.NonAggression) != null);
+        if (canWaive) Term("waiver", "Отказаться от претензий", Ui.Wrap("Прощаются только нарушения, существовавшие при отправке предложения. Новые нарушения сохранятся.", 240, 12), Preset(DealKind.WaiveClaims) != null);
         DealClause Clause(DealKind kind, int value, OptionButton duration) =>
             new() { Kind = (byte)kind, Value = value, Turns = duration.GetSelectedId() };
         read = () => new TradeSide
@@ -548,6 +589,7 @@ public partial class GameScreen
                 chosen.Contains("alliance") ? Clause(DealKind.Alliance, 1, allianceDuration) : null,
                 chosen.Contains("guarantee") ? Clause(DealKind.NonAggression, 1, guaranteeDuration) : null,
                 friendship.ButtonPressed ? new DealClause { Kind = (byte)DealKind.Friendship, Value = 1 } : null,
+                canWaive && chosen.Contains("waiver") ? new DealClause { Kind = (byte)DealKind.WaiveClaims, Value = 1 } : null,
             }.OfType<DealClause>().ToArray(),
         };
         return panel;

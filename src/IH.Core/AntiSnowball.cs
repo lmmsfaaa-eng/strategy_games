@@ -4,17 +4,15 @@ namespace IH.Core;
 
 /// <summary>
 /// Anti-Snowball engine. Once per global turn computes each player's Technology Gap Index (ITR)
-/// and derives leader penalties and laggard bonuses from it.
+/// and derives catch-up bonuses without penalising scientific leaders.
 ///
 ///   L_p   = accumulated science level (base cost of all known techs + current progress)
 ///   ITR_p = (L_p - median(L_others)) / (median(L_others) + ItrSmoothing)
 ///
-///   Leader (ITR above the deadzone): pressure g = sat((ITR - deadzone) / scale), sat(x) = x / (1 + x)
-///     information vacuum : science x (1 - SciencePenalty * g), culture x (1 - CulturePenalty * g)
-///     logistic strain    : upkeep  x (1 + UpkeepPenalty * g + SprawlPenalty * sat(sprawl))
-///     social unrest      : per-city unrest growth proportional to g and distance from the capital
+///   Scientific lead does not change science, culture or upkeep multipliers.
+///   Empire sprawl remains a separate maintenance rule.
 ///   Laggard (ITR below zero): lag = clamp((-ITR - LagDeadzone) * LagScale, 0, 1)
-///     low-base effect    : tech cost x (1 - min(MaxDiscount, CatchUpStrength * lag * share of others knowing it))
+///     low-base effect    : tech cost x (1 - min(MaxDiscount, CatchUpStrength * lag * share of contacts knowing it))
 ///     science echo       : bonus science from peaceful contacts with more advanced civilizations
 /// </summary>
 public static class AntiSnowball
@@ -43,15 +41,14 @@ public static class AntiSnowball
             }
             double med = Median(others.Select(o => (double)o.DevLevel).ToList());
             p.Itr = (p.DevLevel - med) / (med + bal.ItrSmoothing);
-            p.Pressure = Sat((p.Itr - bal.LeaderDeadzone) / bal.LeaderScale);
+            p.Pressure = 0;
             p.Lag = Math.Clamp((-p.Itr - bal.LagDeadzone) * bal.LagScale, 0, 1);
 
             double medCities = Median(others.Select(o => (double)cityCount[o.Id]).ToList());
             p.Sprawl = Math.Max(0, (cityCount[p.Id] - medCities) / (medCities + 2));
 
-            p.SciMult = 1 - bal.SciencePenalty * p.Pressure;
-            p.CulMult = 1 - bal.CulturePenalty * p.Pressure;
-            p.UpkeepMult = 1 + bal.UpkeepPenalty * p.Pressure + bal.SprawlPenalty * Sat(p.Sprawl);
+            p.SciMult = p.CulMult = 1;
+            p.UpkeepMult = 1 + bal.SprawlPenalty * Sat(p.Sprawl);
         }
     }
 
@@ -59,13 +56,14 @@ public static class AntiSnowball
     /// "Low-base effect" for anything other players may already have: the cost shrinks with the player's lag
     /// and with the share of rivals who know it. Used for technologies, institutions and branch nodes alike.
     /// </summary>
-    public static int Discounted(Game g, Player p, int cost, Func<Player, bool> knownBy)
+    public static int Discounted(Game g, Player p, int cost, Func<Player, bool> knownBy, bool contactsOnly = false)
     {
         if (p.Lag <= 0) return cost;
         int others = 0, know = 0;
         foreach (var o in g.Active)
         {
             if (o.Id == p.Id) continue;
+            if (contactsOnly && !g.Rel(p.Id, o.Id).Met) continue;
             others++;
             if (knownBy(o)) know++;
         }
@@ -75,7 +73,7 @@ public static class AntiSnowball
     }
 
     /// <summary>Effective research cost for this player, including the catch-up discount.</summary>
-    public static int TechCost(Game g, Player p, TechDef t) => Discounted(g, p, t.Cost, o => o.Has(t.Id));
+    public static int TechCost(Game g, Player p, TechDef t) => Discounted(g, p, t.Cost, o => o.Has(t.Id), contactsOnly: true);
 
     public static int CivicCost(Game g, Player p, Rules.CivicDef c) =>
         Discounted(g, p, c.Cost, o => Rules.HasCivic(o.Civics, o.CivicLevel, c.Id));

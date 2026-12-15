@@ -158,7 +158,7 @@ public sealed partial class Game
                 Connected = o.Connected, EndedTurn = o.EndedTurn, Met = met,
                 Reputation = o.Reputation, HasBreachedContract = o.HasBreachedContract,
                 Friendly = rel?.Friendly == true, GuaranteesPeace = GuaranteesNonAggression(pid, o.Id),
-                PeaceGuaranteed = GuaranteesNonAggression(o.Id, pid), HasClaim = OwesClaim(o, pid),
+                PeaceGuaranteed = GuaranteesNonAggression(o.Id, pid), HasClaim = OwesClaim(o, pid), TheyHaveClaim = OwesClaim(p, o.Id),
                 ParticipantName = !o.IsAI && !o.Neutral ? o.Name : "",
                 SharedStats = (byte)access, SharingStats = (byte)GrantedBy(p, o),
                 Score = territory ? Score(o) : -1, Cities = territory ? CitiesOf(o.Id).Count() : -1,
@@ -191,7 +191,7 @@ public sealed partial class Game
                 .Select(t => new TechCostDto { Id = t.Id, BaseCost = t.Cost, Cost = AntiSnowball.TechCost(this, p, t) }).ToArray(),
             Proposals = S.Proposals.Where(x => x.Expires > S.Turn && (x.To == pid || x.From == pid))
                 .Select(x => new ProposalDto { Id = x.Id, From = x.From, To = x.To, Kind = (byte)x.Kind, Expires = x.Expires,
-                    Offered = x.Offered, Requested = x.Requested }).ToArray(),
+                    Offered = x.Offered, Requested = x.Requested, ReplacesContract = x.ReplacesContract }).ToArray(),
             LuxuryAgreements = S.LuxuryAgreements.Where(x => (x.To == pid || x.From == pid) && ValidLuxuryAgreement(x)).ToArray(),
             DefenseCalls = S.DefenseCalls.Where(x => x.Recipient == pid && ValidDefenseCall(x))
                 .Select(x => new DefenseCallDto { Id = x.Id, Ally = x.Ally, Aggressor = x.Aggressor, Expires = x.Expires,

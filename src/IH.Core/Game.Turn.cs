@@ -153,7 +153,7 @@ public sealed partial class Game
         var capital = cities.FirstOrDefault(c => c.Capital);
         var taken = new HashSet<int>();
         p.HousingCapacity = cities.Sum(CityHousingCapacity);
-        p.HousingUsed = cities.Sum(c => c.Pop) + UnitsOf(p.Id).Count(u => Rules.IsStacked(u.Def));
+        p.HousingUsed = HousingUsed(p);
         double sci = 0, gold = 0, bUp = 0, maint = 0;
         var cand = new List<(int tile, int score, int f, int pr, int co)>();
 
@@ -557,8 +557,9 @@ public sealed partial class Game
     private string? UnitProductionError(Player p, City c, int type)
     {
         if (!HasUnitSpace(p.Id, c.Tile, type)) return "В городе нет места для нового юнита";
-        if (Rules.IsStacked(Rules.Units[type]) && !HasRecruitHousing(p)) return "В державе нет свободного жилья";
-        if (Rules.Units[type].Role == UnitRole.Settler && c.Pop < 2) return "Для поселенца нужно население не меньше 2";
+        if (c.Pop < 2) return "Для нового юнита нужен свободный житель; в городе должен остаться хотя бы один";
+        // A recruited resident becomes a unit: one occupied housing place changes its use.
+        if (HousingUsed(p) > CitiesOf(p.Id).Sum(CityHousingCapacity)) return "В державе не хватает жилья";
         return null;
     }
 

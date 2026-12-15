@@ -52,14 +52,14 @@ public partial class GameScreen
         }
 
         Color tint;
-        if (me.Pressure > 0.005f) { _itrText.Text = $"▲ Лидер · давление {me.Pressure * 100:0}%"; tint = Ui.Bad; }
+        if (me.Itr > 0.25f) { _itrText.Text = "▲ Научный лидер"; tint = Ui.Science; }
         else if (me.Lag > 0.005f) { _itrText.Text = $"▼ Догоняющий · бонус {me.Lag * 100:0}%"; tint = Ui.Good; }
         else { _itrText.Text = "● Паритет"; tint = Ui.Dim; }
         _itrText.AddThemeColorOverride("font_color", tint);
         _itr.AddThemeStyleboxOverride("panel", Ui.Box(new Color(tint, 0.14f), new Color(tint, 0.5f), 10, 10, 3));
         _itr.TooltipText = $"Анти-Сноуболл. Индекс технологического разрыва (ITR): {me.Itr:+0.00;−0.00}\n" +
                            $"Наука ×{me.SciMult:0.00}, культура ×{me.CulMult:0.00}, содержание ×{me.UpkeepMult:0.00}\n" +
-                           "Лидер платит штрафы, отстающий получает скидки и «научное эхо». Нажмите — подробности в «Экономике»";
+                           "За научное лидерство нет штрафов. Скидки на технологии дают открытия держав с установленным контактом. Нажмите — подробности в «Экономике»";
     }
 
     private void IncomeTip(Chip chip, string resource, string title, int total)
@@ -212,12 +212,15 @@ public partial class GameScreen
         }
         else
         {
-            _endTurn.Disabled = true;
+            _endTurn.Disabled = !W.Settings.Simultaneous;
             _endTurn.ThemeTypeVariation = "";
             _endTurn.AddThemeFontSizeOverride("font_size", 14);
             _endTurn.Text = W.Settings.Simultaneous
-                ? "Ожидание: " + (waiting.Count > 0 ? string.Join(", ", waiting) : "сервер")
+                ? "Отменить завершение хода"
                 : $"Ходит: {W.PlayerName(W.CurrentPlayer)}";
+            _endTurn.TooltipText = W.Settings.Simultaneous
+                ? "Enter — вернуться к действиям в текущем ходу. Оставшееся время не увеличивается."
+                : "Дождитесь своего хода";
         }
     }
 

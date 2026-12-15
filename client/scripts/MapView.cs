@@ -98,7 +98,7 @@ public partial class MapView : Node3D
         public Vector3 Pos;
         public readonly Queue<Vector3> Path = new();
         public readonly List<Node3D> Copies = new();
-        public int Tile, Predicted = -1;
+        public int Tile, Predicted = -1, PathEndsAt = -1;
         public double Deadline;
     }
 
@@ -503,8 +503,24 @@ public partial class MapView : Node3D
         {
             if (!_units.TryGetValue(u.Id, out var v)) { _units[u.Id] = CreateUnit(u); continue; }
             if (u.Tile == v.Tile) continue;
+            int previousTile = v.Tile;
             v.Tile = u.Tile;
-            if (v.Predicted != u.Tile) { v.Path.Clear(); v.Path.Enqueue(NearestCenter(u.Tile, v.Pos)); }
+            if (v.Predicted != u.Tile)
+            {
+                var steps = d.Events.Where(e => e.Type == EventKind.UnitMoved && e.A == u.Id).ToArray();
+                bool continues = !d.Full && v.Predicted < 0 && v.PathEndsAt == previousTile
+                    && steps.Length > 0 && steps[0].B == previousTile;
+                if (!continues) v.Path.Clear();
+                var position = v.Path.Count > 0 ? v.Path.Last() : v.Pos;
+                foreach (var step in steps)
+                {
+                    if (!W.Grid.Valid(step.C)) continue;
+                    position = NearestCenter(step.C, position);
+                    v.Path.Enqueue(position);
+                }
+                if (v.Path.Count == 0) v.Path.Enqueue(NearestCenter(u.Tile, v.Pos));
+                v.PathEndsAt = u.Tile;
+            }
             v.Predicted = -1;
         }
         foreach (int id in _units.Keys.Where(id => !W.Units.ContainsKey(id)).ToList())
@@ -537,13 +553,13 @@ public partial class MapView : Node3D
         }
         var path = W.PredictPath(u, target);
         if (path == null) { _screen.Toast("Туда нет известного пути", true); return; }
-        int seq = _screen.Net.SendCommand(CmdType.MoveUnit, u.Id, target);
+        int seq = _screen.Net.SendCommand(CmdType.MoveUnit, u.Id, target, s: MovementRoute.Encode(path));
         _moveSeq[seq] = u.Id;
         if (!_units.TryGetValue(u.Id, out var v)) return;
         int moves = u.Moves, at = u.Tile, last = u.Tile;
         var mover = Rules.MoverFor(u.Def, W.Knows);
-        v.Path.Clear();
-        var position = v.Pos;
+        if (v.Predicted >= 0 || v.PathEndsAt != u.Tile) v.Path.Clear();
+        var position = v.Path.Count > 0 ? v.Path.Last() : v.Pos;
         foreach (int step in path)
         {
             if (moves <= 0) break;
@@ -557,6 +573,7 @@ public partial class MapView : Node3D
         }
         if (last != u.Tile)
         {
+            v.PathEndsAt = last;
             v.Predicted = last;
             v.Deadline = Now + 1.5 + Math.Max(0, _screen.Net.PingMs) / 250.0;
         }
@@ -573,6 +590,7 @@ public partial class MapView : Node3D
     {
         v.Predicted = -1;
         v.Path.Clear();
+        v.PathEndsAt = v.Tile;
         v.Path.Enqueue(NearestCenter(v.Tile, v.Pos));
         _dirty = true;
     }

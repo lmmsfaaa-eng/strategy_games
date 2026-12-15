@@ -36,6 +36,7 @@ public enum CmdType : byte
     AssignCitizen = 86, // A=city, B=source tile, C=destination; B=C=-1 restores automatic assignments
     EndFriendship = 83, // A=other nation
     WaiveClaims = 84, // A=offending nation
+    CancelEndTurn = 87, // A=global turn observed by the client
     SandboxResources = 240, SandboxSpawn = 241, SandboxReveal = 242,
 }
 
@@ -234,7 +235,7 @@ public sealed class PlayerDto : IWire
     public bool HasBreachedContract;
     public string ParticipantName = "";
     public int Gold = -1, GoldRate;
-    public bool Allied, Embargo, Embargoed, Friendly, GuaranteesPeace, PeaceGuaranteed, HasClaim;
+    public bool Allied, Embargo, Embargoed, Friendly, GuaranteesPeace, PeaceGuaranteed, HasClaim, TheyHaveClaim;
     public void Sync(Wire w)
     {
         w.I(ref Id); w.I(ref Color); w.S(ref Name);
@@ -242,7 +243,7 @@ public sealed class PlayerDto : IWire
         w.B(ref AtWar); w.B(ref OpenBorders);
         w.By(ref SharedStats); w.By(ref SharingStats);
         w.B(ref Allied); w.B(ref Embargo); w.B(ref Embargoed);
-        w.B(ref Friendly); w.B(ref GuaranteesPeace); w.B(ref PeaceGuaranteed); w.B(ref HasClaim);
+        w.B(ref Friendly); w.B(ref GuaranteesPeace); w.B(ref PeaceGuaranteed); w.B(ref HasClaim); w.B(ref TheyHaveClaim);
         w.I(ref Reputation); w.B(ref HasBreachedContract); w.S(ref ParticipantName);
         var access = (StatAccess)SharedStats;
         if ((access & StatAccess.Economy) != 0) { w.I(ref Gold); w.I(ref GoldRate); }
@@ -262,11 +263,11 @@ public sealed class ReligionDto : IWire
 
 public sealed class ProposalDto : IWire
 {
-    public int Id, From, To, Expires; public byte Kind;
+    public int Id, From, To, Expires, ReplacesContract; public byte Kind;
     public TradeSide Offered = new(), Requested = new();
     public void Sync(Wire w)
     {
-        w.I(ref Id); w.I(ref From); w.I(ref To); w.By(ref Kind); w.I(ref Expires);
+        w.I(ref Id); w.I(ref From); w.I(ref To); w.By(ref Kind); w.I(ref Expires); w.I(ref ReplacesContract);
         Offered.Sync(w); Requested.Sync(w);
     }
 }

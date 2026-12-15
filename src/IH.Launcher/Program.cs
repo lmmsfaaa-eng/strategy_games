@@ -1,5 +1,7 @@
 using System.Diagnostics;
 using System.IO.Compression;
+using System.Net;
+using System.Net.Http.Headers;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -9,13 +11,28 @@ namespace IH.Launcher;
 internal static class Program
 {
     [STAThread]
-    private static void Main(string[] args)
+    private static int Main(string[] args)
     {
+        if(args is ["--verify-update",var folder]) return UpdateCheck.Run(folder).GetAwaiter().GetResult();
+        if(args is ["--update-only",var updateRoot]) return UpdateOnly(updateRoot).GetAwaiter().GetResult();
         ApplicationConfiguration.Initialize();
         string root = Path.GetFullPath(AppContext.BaseDirectory);
         string key = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(root.ToUpperInvariant())))[..24];
         using var mutex = new Mutex(true, "InfiniteHorizonsLauncher-" + key, out bool unique);
         if (unique) Application.Run(new LauncherWindow(root, args));
+        return 0;
+    }
+
+    private static async Task<int> UpdateOnly(string root)
+    {
+        string mods=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),"InfiniteHorizonsKyzua","mods");
+        var installation=new GameInstallation(Path.GetFullPath(root),mods);
+        using var http=new HttpClient {Timeout=TimeSpan.FromMinutes(15)};
+        string? version=await installation.Latest(http);
+        if(version==null) return 2;
+        if(installation.InstalledVersion!=version)
+            await installation.Install(http,version,new Progress<string>());
+        return installation.InstalledVersion==version?0:1;
     }
 }
 
@@ -29,7 +46,6 @@ internal sealed class LauncherWindow : Form
     private readonly CheckedListBox _mods = new() { Dock = DockStyle.Fill, CheckOnClick = true, IntegralHeight = false };
     private readonly TabControl _tabs = new() { Dock = DockStyle.Fill, Padding = new Point(14, 6) };
     private readonly Button _play = new() { AutoSize = true, MinimumSize = new Size(230, 52), Anchor = AnchorStyles.None };
-    private Task<string?>? _startupVersionCheck;
     private bool _busy, _loadingMods;
 
     public LauncherWindow(string root, string[] args)
@@ -72,13 +88,25 @@ internal sealed class LauncherWindow : Form
 
     private async Task CheckOnOpen()
     {
-        _startupVersionCheck = _game.Latest(Http);
-        string? latest = await _startupVersionCheck;
-        if (IsDisposed || _busy || latest == null) return;
-        string? installed = _game.InstalledVersion;
-        ShowVersion(installed, latest);
-        if (installed != null && latest != installed)
-            _status.Text = $"Доступно обновление {latest}";
+        if(_busy) return;
+        _busy=true;
+        _tabs.Enabled=false;
+        _status.Text="Проверяем обновления…";
+        try
+        {
+            string? latest=await _game.Latest(Http);
+            string? warning=await Update(latest);
+            string? installed=_game.InstalledVersion;
+            ShowVersion(installed,latest);
+            _status.Text=warning ?? (latest==null
+                ? installed==null?"Нет связи с GitHub. Установку можно повторить кнопкой.":"Нет связи с GitHub. Можно запустить установленную версию."
+                : "Игра готова к запуску.");
+        }
+        finally
+        {
+            _busy=false;
+            if(!IsDisposed) _tabs.Enabled=true;
+        }
     }
 
     private void RefreshMods()
@@ -120,7 +148,7 @@ internal sealed class LauncherWindow : Form
         _status.Text = "Проверяем обновления…";
         try
         {
-            string? latest = await (_startupVersionCheck is { IsCompleted: false } pending ? pending : _game.Latest(Http));
+            string? latest = await _game.Latest(Http);
             string? warning = await Update(latest);
             string? installed = _game.InstalledVersion;
             ShowVersion(installed, latest);
@@ -251,33 +279,17 @@ internal sealed class GameInstallation
         Directory.CreateDirectory(_root);
         string staging = Path.Combine(_root, ".install-" + Guid.NewGuid().ToString("N"));
         string backup = Path.Combine(_root, ".backup-" + Guid.NewGuid().ToString("N"));
-        string download = staging + ".zip";
+        if(ParseVersion(version)!=version) throw new InvalidDataException("Недопустимая версия");
+        string download = Path.Combine(_root,version+".zip.part");
         try
         {
             string archiveUrl = (_updateOverride ?? Releases + $"download/{Uri.EscapeDataString(version)}/") + Archive;
-            using (var response = await http.GetAsync(archiveUrl, HttpCompletionOption.ResponseHeadersRead))
-            {
-                response.EnsureSuccessStatusCode();
-                using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(15));
-                await using var source = await response.Content.ReadAsStreamAsync(timeout.Token);
-                await using var file = File.Create(download);
-                long total = response.Content.Headers.ContentLength ?? -1, size = 0;
-                var buffer = new byte[65536];
-                int count, last = -1;
-                while ((count = await source.ReadAsync(buffer, timeout.Token)) > 0)
-                {
-                    await file.WriteAsync(buffer.AsMemory(0, count), timeout.Token);
-                    size += count;
-                    int shown = total > 0 ? (int)(size * 100 / total) : (int)(size >> 20);
-                    if (shown == last) continue;
-                    last = shown;
-                    progress.Report(total > 0 ? $"Загрузка: {shown}%" : $"Загружено {shown} МБ");
-                }
-                if (total >= 0 && total != size) throw new IOException("Неполная загрузка архива");
-            }
+            await Download(http,archiveUrl,download,progress);
             progress.Report("Распаковка…");
             await Task.Run(() => ZipFile.ExtractToDirectory(download, staging));
-            if (!File.Exists(Path.Combine(staging, Game)) || !File.Exists(Path.Combine(staging, Version))
+            if (!File.Exists(Path.Combine(staging, Game)) ||
+                !File.Exists(Path.Combine(staging,"data_IH.Client_windows_x86_64","IH.Client.dll")) ||
+                !File.Exists(Path.Combine(staging, Version))
                 || File.ReadAllText(Path.Combine(staging, Version)).Trim() != version)
                 throw new InvalidDataException("Архив не соответствует версии из канала обновления");
 
@@ -288,13 +300,70 @@ internal sealed class GameInstallation
                 if (Directory.Exists(backup) && !Directory.Exists(_game)) Directory.Move(backup, _game);
                 throw;
             }
+            DeleteDownload(download);
             RemoveTemporary(backup);
+        }
+        catch(InvalidDataException)
+        {
+            DeleteDownload(download);
+            throw;
         }
         finally
         {
-            try { File.Delete(download); } catch (IOException) { } catch (UnauthorizedAccessException) { }
             RemoveTemporary(staging);
         }
+    }
+
+    private static async Task Download(HttpClient http,string url,string path,IProgress<string> progress)
+    {
+        using var timeout=new CancellationTokenSource(TimeSpan.FromMinutes(15));
+        long offset=File.Exists(path)?new FileInfo(path).Length:0;
+        for(int attempt=0;attempt<2;attempt++)
+        {
+            using var request=new HttpRequestMessage(HttpMethod.Get,url);
+            if(offset>0) request.Headers.Range=new RangeHeaderValue(offset,null);
+            using var response=await http.SendAsync(request,HttpCompletionOption.ResponseHeadersRead,timeout.Token);
+            if(offset>0 && response.StatusCode==HttpStatusCode.RequestedRangeNotSatisfiable)
+            {
+                offset=0;
+                continue;
+            }
+            response.EnsureSuccessStatusCode();
+            bool partial=response.StatusCode==HttpStatusCode.PartialContent;
+            var range=response.Content.Headers.ContentRange;
+            if(partial && (range?.From!=offset || range.Length is null || range.To!=range.Length-1))
+            {
+                offset=0;
+                if(attempt==0) continue;
+                throw new InvalidDataException("Сервер вернул неверный диапазон архива");
+            }
+            if(!partial) offset=0;
+            long total=(partial?range!.Length:response.Content.Headers.ContentLength)??-1;
+            await using var source=await response.Content.ReadAsStreamAsync(timeout.Token);
+            await using var file=new FileStream(path,offset>0?FileMode.Append:FileMode.Create,FileAccess.Write,FileShare.None,65536,true);
+            var buffer=new byte[65536];
+            long size=offset;
+            int last=-1;
+            while(true)
+            {
+                int count=await source.ReadAsync(buffer,timeout.Token);
+                if(count==0) break;
+                await file.WriteAsync(buffer.AsMemory(0,count),timeout.Token);
+                size+=count;
+                int shown=total>0?(int)(size*100/total):(int)(size>>20);
+                if(shown==last) continue;
+                last=shown;
+                progress.Report(total>0?$"Загрузка: {shown}%":$"Загружено {shown} МБ");
+            }
+            if(total>=0 && size!=total) throw new IOException("Неполная загрузка архива");
+            return;
+        }
+        throw new IOException("Сервер не позволил докачать архив");
+    }
+
+    private static void DeleteDownload(string path)
+    {
+        try { File.Delete(path); } catch(IOException) { } catch(UnauthorizedAccessException) { }
     }
 
     private void RemoveTemporary(string path)

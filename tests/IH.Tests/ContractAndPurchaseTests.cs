@@ -28,6 +28,7 @@ public class ContractAndPurchaseTests
         var settler = g.UnitsOf(0).First(u => u.Def.Role == UnitRole.Settler);
         Assert.Null(g.Execute(0, new GameCommand(CmdType.FoundCity, settler.Id)));
         var city = g.CitiesOf(0).Single();
+        city.Pop = 2;
         p.Gold = 500;
         Assert.Null(g.Execute(0, new GameCommand(CmdType.SetProduction, city.Id, s: "u:warrior")));
         int turn = g.S.Turn;
@@ -37,6 +38,7 @@ public class ContractAndPurchaseTests
         Assert.Equal(0, g.At(city.Tile).OrderBy(u => u.Id).Last().Moves);
         Assert.Empty(city.Queue);
         g.AddUnit(0, Rules.UnitIndex("warrior"), city.Tile);
+        city.Pop = 2; // This test now exceeds housing even after reserving the recruit's own place.
         Assert.Null(g.Execute(0, new GameCommand(CmdType.SetProduction, city.Id, s: "u:warrior")));
         int gold = p.Gold;
         Assert.NotNull(g.Execute(0, new GameCommand(CmdType.Buy, city.Id)));

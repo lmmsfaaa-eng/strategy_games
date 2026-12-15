@@ -47,8 +47,9 @@ public sealed class CityAndHousingTests
         city.Pop = 3;
         Assert.False(game.CanGrow(player, city));
         Assert.False(game.HasRecruitHousing(player));
-        Assert.NotNull(game.Execute(0, new GameCommand(CmdType.Buy, city.Id, s: "u:warrior")));
-        Assert.Equal(1000, player.Gold);
+        Assert.Null(game.Execute(0, new GameCommand(CmdType.Buy, city.Id, s: "u:warrior")));
+        Assert.Equal(2, city.Pop);
+        Assert.Equal(4, game.HousingUsed(player));
 
         Assert.Null(game.Execute(0, new GameCommand(CmdType.Buy, city.Id, s: "h:wood")));
         Assert.Equal(6, game.CityHousingCapacity(city));
@@ -57,11 +58,11 @@ public sealed class CityAndHousingTests
         Assert.Equal(1, city.HouseCount(HouseMaterial.Wood));
 
         Assert.Null(game.Execute(0, new GameCommand(CmdType.Buy, city.Id, s: "u:warrior")));
-        Assert.Equal(2, game.UnitsOf(0).Count(u => Rules.IsStacked(u.Def)));
+        Assert.Equal(3, game.UnitsOf(0).Count(u => Rules.IsStacked(u.Def)));
         Assert.True(city.RemoveHouse(HouseMaterial.Wood));
         Assert.False(game.HasRecruitHousing(player));
-        Assert.Equal(3, city.Pop);
-        Assert.Equal(2, game.UnitsOf(0).Count(u => Rules.IsStacked(u.Def)));
+        Assert.Equal(1, city.Pop);
+        Assert.Equal(3, game.UnitsOf(0).Count(u => Rules.IsStacked(u.Def)));
 
         var oldCity = SaveGame.FromJson<City>("{\"Pop\":3,\"Unrest\":90,\"DisorderTurns\":3}");
         Assert.Empty(oldCity.Houses);

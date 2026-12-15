@@ -19,26 +19,25 @@ public class AntiSnowballTests
         Assert.Equal((3000 - 800) / (800 + b.ItrSmoothing), g.P(0).Itr, 6);
         // others of P2: {3000, 1000} -> median 2000
         Assert.Equal((600 - 2000) / (2000 + b.ItrSmoothing), g.P(2).Itr, 6);
-        double x = g.P(0).Itr - b.LeaderDeadzone;
-        Assert.Equal(x / (1 + x), g.P(0).Pressure, 6);
+        Assert.Equal(0, g.P(0).Pressure);
     }
 
     [Fact]
-    public void Leader_is_penalised_and_laggard_is_not()
+    public void Scientific_lead_never_penalises_science_culture_or_upkeep()
     {
         var g = Three();
         g.P(0).TechPoints = 5000; g.P(1).TechPoints = 1000; g.P(2).TechPoints = 900;
         AntiSnowball.Recompute(g);
         var leader = g.P(0); var lag = g.P(2);
-        Assert.True(leader.Pressure > 0.5);
-        Assert.True(leader.SciMult < 0.8 && leader.CulMult < 0.9 && leader.UpkeepMult > 1.5);
+        Assert.Equal(0, leader.Pressure);
+        Assert.Equal(1, leader.SciMult); Assert.Equal(1, leader.CulMult); Assert.Equal(1, leader.UpkeepMult);
         Assert.Equal(0, leader.Lag);
         Assert.Equal(1, lag.SciMult); Assert.Equal(1, lag.UpkeepMult); Assert.Equal(0, lag.Pressure);
         Assert.True(lag.Lag > 0);
-        // penalties are bounded: the leader always keeps most of their output
+        // Even an extreme scientific lead cannot trigger a hidden multiplier.
         g.P(0).TechPoints = long.MaxValue / 4;
         AntiSnowball.Recompute(g);
-        Assert.True(g.P(0).SciMult >= 1 - g.Bal.SciencePenalty);
+        Assert.Equal(1, g.P(0).SciMult);
     }
 
     [Fact]
@@ -55,6 +54,7 @@ public class AntiSnowballTests
     {
         var g = Three();
         var tech = Rules.Tech("writing")!;
+        g.Rel(0, 2).Met = g.Rel(1, 2).Met = true;
         g.P(0).TechPoints = 6000; g.P(1).TechPoints = 5000; g.P(2).TechPoints = 500;
         AntiSnowball.Recompute(g);
         Assert.Equal(tech.Cost, AntiSnowball.TechCost(g, g.P(2), tech));          // nobody knows it yet
@@ -110,27 +110,26 @@ public class AntiSnowballTests
             secessions += g.Events.Count(e => e.Dto.Type == EventKind.Secession);
             g.Events.Clear();
         }
-        Assert.True(g.P(0).Pressure > 0.3);
-        Assert.True(g.P(0).SciMult < 1);
+        Assert.Equal(0, g.P(0).Pressure);
+        Assert.Equal(1, g.P(0).SciMult);
         Assert.Equal(0, protests);
         Assert.Equal(0, secessions);
         Assert.Equal(5, g.CitiesOf(0).Count());
     }
 
     [Fact]
-    public void System_reins_in_a_stronger_player_without_dethroning_them()
+    public void Unknown_civilisations_do_not_give_a_discount_and_contact_needs_no_stat_grant()
     {
-        // AI0 gets +50% production and commerce; compare its lead over the median rival with and without the system.
-        // Single games are chaotic, so the claim is about the average over several maps.
-        static double Lead(Game g) => g.P(0).ScienceLevel /
-            AntiSnowball.Median(g.Active.Where(p => p.Id != 0).Select(p => (double)p.ScienceLevel).ToList());
-        var seeds = new[] { 1, 2, 3, 4 };
-        var on = seeds.Select(s => Lead(Simulation.Run(400, 6, s, false, null, false, 1.5))).ToList();
-        var off = seeds.Select(s => Lead(Simulation.Run(400, 6, s, true, null, false, 1.5))).ToList();
-        string detail = $"with system {string.Join(" ", on.Select(x => x.ToString("F2")))} vs without {string.Join(" ", off.Select(x => x.ToString("F2")))}";
-        Assert.True(on.Average() < off.Average() * 0.8, detail);
-        Assert.True(on.Average() > 1.2, "the stronger player should still be ahead on average: " + detail);
-        Assert.All(seeds.Select((_, i) => i), i => Assert.True(on[i] < off[i], detail));
+        var g = Three();
+        var tech = Rules.Tech("writing")!;
+        g.P(0).TechPoints = g.P(1).TechPoints = 6000;
+        g.P(0).Known.Add(tech.Id);
+        AntiSnowball.Recompute(g);
+        Assert.Equal(tech.Cost, AntiSnowball.TechCost(g, g.P(2), tech));
+        g.Rel(0, 2).Met = true;
+        Assert.Empty(g.P(0).StatGrants);
+        Assert.True(AntiSnowball.TechCost(g, g.P(2), tech) < tech.Cost);
+        Assert.Equal(tech.Cost, AntiSnowball.TechCost(g, g.P(1), tech));
     }
 
     [Fact]

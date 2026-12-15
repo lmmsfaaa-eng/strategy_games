@@ -225,7 +225,7 @@ public partial class DemoTour : Node
                 if (w.Me.BranchCurrent[bi].Length > 0) continue;
                 var nodes = new System.Collections.Generic.HashSet<string>(w.Me.Nodes);
                 var branch = Rules.Branches[bi];
-                if (!Rules.BranchUnlocked(branch, w.Knows(Rules.ReligionCivic), nodes, null)) continue;
+                if (!Rules.BranchUnlocked(branch, w.Knows, nodes, null)) continue;
                 var pick = branch.Nodes.FirstOrDefault(n => !nodes.Contains(n.Id) && n.Requires.All(r => Rules.Satisfied(r, w.Me.Known, w.Me.Future, w.Me.Civics, w.Me.CivicLevel, nodes)));
                 if (pick != null) net.SendCommand(CmdType.SetNode, s: pick.Id);
             }

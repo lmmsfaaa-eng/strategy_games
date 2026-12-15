@@ -380,18 +380,21 @@ public static class Models
     }
 
     // ----------------------------------------------------------------- units
-    private static readonly Dictionary<(string id, int owner), Mesh> UnitCache = new();
+    private static readonly Dictionary<(string id, int owner, bool platform), Mesh> UnitCache = new();
 
     /// <summary>The figure of a unit in its owner's colours; built once per unit kind and owner.</summary>
-    public static Mesh Unit(UnitDef def, int owner, Color team)
+    public static Mesh Unit(UnitDef def, int owner, Color team, bool platform = true)
     {
-        if (UnitCache.TryGetValue((def.Id, owner), out var cached)) return cached;
+        if (UnitCache.TryGetValue((def.Id, owner, platform), out var cached)) return cached;
         var b = new MeshBuilder { ContactShade = 0.16f };
-        // the plate under the figure shows whose unit it is even when the figure itself is mostly steel or wood
-        b.Column(V(0, 0.005f, 0), 0.4f, 0.03f, team.Darkened(0.25f), 10);
-        b.Column(V(0, 0.035f, 0), 0.33f, 0.012f, team, 10);
+        if (platform)
+        {
+            b.Column(V(0, 0.005f, 0), 0.4f, 0.03f, team.Darkened(0.25f), 10);
+            b.Column(V(0, 0.035f, 0), 0.33f, 0.012f, team, 10);
+        }
+        else b.Xf = new Transform3D(Basis.Identity, V(0, -0.047f, 0));
         Build(b, def, team);
-        return UnitCache[(def.Id, owner)] = b.Commit()!;
+        return UnitCache[(def.Id, owner, platform)] = b.Commit()!;
     }
 
     private static void Build(MeshBuilder b, UnitDef def, Color team)

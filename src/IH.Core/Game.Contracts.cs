@@ -13,8 +13,8 @@ public sealed partial class Game
         return set.Where(c => c.Turns == 0 || d.Started + c.Turns >= S.Turn + (includeDue ? 0 : 1)).ToArray();
     }
 
-    private IEnumerable<DealClause> GrantedClauses(int giver, int recipient) =>
-        S.Contracts.Where(c => Matches(c.Terms, giver, recipient)).SelectMany(c => LiveClauses(c, giver));
+    private IEnumerable<DealClause> GrantedClauses(int giver, int recipient, int except = 0) =>
+        S.Contracts.Where(c => c.Terms.Id != except && Matches(c.Terms, giver, recipient)).SelectMany(c => LiveClauses(c, giver));
 
     public bool AllowsPassage(int owner, int visitor) => owner != visitor && !AtWar(owner, visitor) &&
         (Rel(owner, visitor).OpenBorders || GrantedClauses(owner, visitor).Any(c => c.Kind == (byte)DealKind.Passage));
@@ -39,8 +39,13 @@ public sealed partial class Game
 
     private void CreateContract(Proposal pr)
     {
-        var a = pr.Offered.Clauses.Where(c => c.Kind != (byte)DealKind.Friendship).ToArray();
-        var b = pr.Requested.Clauses.Where(c => c.Kind != (byte)DealKind.Friendship).ToArray();
+        if (pr.ReplacesContract != 0)
+        {
+            S.Contracts.RemoveAll(c => c.Terms.Id == pr.ReplacesContract);
+            S.Proposals.RemoveAll(p => p.ReplacesContract == pr.ReplacesContract);
+        }
+        var a = pr.Offered.Clauses.Where(c => c.Kind is not ((byte)DealKind.Friendship or (byte)DealKind.WaiveClaims)).ToArray();
+        var b = pr.Requested.Clauses.Where(c => c.Kind is not ((byte)DealKind.Friendship or (byte)DealKind.WaiveClaims)).ToArray();
         if (a.Length + b.Length == 0) return;
         S.Contracts.Add(new ActiveContract
         {
@@ -49,20 +54,24 @@ public sealed partial class Game
         });
     }
 
-    private string? CmdOfferContract(Player from, int id, int replace, string encoded)
+    private string? CmdOfferContract(Player from, int id, int replace, string encoded, int amendment)
     {
         var to = DiplomaticTarget(from, id);
         if (to == null) return "С этой державой нет контакта";
         if (!TradeTerms.TryDecode(encoded, out var offered, out var requested)
             || (offered.IsEmpty && requested.IsEmpty)) return "Добавьте условия сделки";
-        var proposal = new Proposal { From = from.Id, To = id, Kind = ProposalKind.Trade,
-            Expires = S.Turn + ProposalTurns, Offered = offered, Requested = requested };
-        bool gift = TradeTerms.Intent(offered, requested) == TradeIntent.Gift;
-        if (ProposalError(proposal, gift) is { } error) return error;
-        var previous = replace == 0 ? null
-            : S.Proposals.FirstOrDefault(p => p.Id == replace && p.From == id && p.To == from.Id && p.Expires > S.Turn);
+        var previous = replace == 0 ? null : S.Proposals.FirstOrDefault(p => p.Id == replace
+            && Between(p.From, p.To, from.Id, id) && p.Kind == ProposalKind.Trade && p.Expires > S.Turn);
         if (replace != 0 && previous == null) return "Предложение уже неактуально";
-        if (!gift && S.Proposals.Any(p => p.From == from.Id && p.To == id && p.Kind == ProposalKind.Trade && p.Expires > S.Turn))
+        if (amendment == 0 && previous != null) amendment = previous.ReplacesContract;
+        if (amendment != 0 && !S.Contracts.Any(c => c.Terms.Id == amendment && Matches(c.Terms, from.Id, id)))
+            return "Договор уже не действует";
+        var proposal = new Proposal { From = from.Id, To = id, Kind = ProposalKind.Trade, ReplacesContract = amendment,
+            Expires = S.Turn + ProposalTurns, Offered = offered, Requested = requested,
+            OfferedClaims = SnapshotClaims(from, P(id), offered), RequestedClaims = SnapshotClaims(P(id), from, requested) };
+        bool gift = amendment == 0 && TradeTerms.Intent(offered, requested) == TradeIntent.Gift;
+        if (ProposalError(proposal, gift) is { } error) return error;
+        if (!gift && S.Proposals.Any(p => p != previous && p.From == from.Id && p.To == id && p.Kind == ProposalKind.Trade && p.Expires > S.Turn))
             return "Сначала отзовите предыдущее предложение";
         if (previous != null) S.Proposals.Remove(previous);
         if (gift)
@@ -168,20 +177,34 @@ public sealed partial class Game
     {
         if (id < 0 || id >= S.Players.Count || id == claimant.Id || !OwesClaim(P(id), claimant.Id))
             return "Нет претензий к этой державе";
-        var offender = P(id);
+        WaiveClaims(claimant, P(id), P(id).ReputationClaims!.Events.Where(e => e.Victim == claimant.Id).Select(e => e.Id).ToArray());
+        return null;
+    }
+
+    private static int[] SnapshotClaims(Player claimant, Player offender, TradeSide side) =>
+        side.Clauses.Any(c => c.Kind == (byte)DealKind.WaiveClaims)
+            ? offender.ReputationClaims?.Events.Where(e => e.Victim == claimant.Id).Select(e => e.Id).ToArray() ?? Array.Empty<int>()
+            : Array.Empty<int>();
+
+    private static bool ValidWaiver(Player claimant, Player offender, TradeSide side, int[] snapshot) =>
+        !side.Clauses.Any(c => c.Kind == (byte)DealKind.WaiveClaims)
+        || (snapshot.Length > 0 && snapshot.All(id => offender.ReputationClaims?.Events.Any(e => e.Id == id && e.Victim == claimant.Id) == true));
+
+    private void WaiveClaims(Player claimant, Player offender, int[] snapshot)
+    {
         var history = offender.ReputationClaims!;
-        history.Events.RemoveAll(e => e.Victim == claimant.Id);
+        history.Events.RemoveAll(e => e.Victim == claimant.Id && snapshot.Contains(e.Id));
         offender.Reputation = history.Score;
         offender.LastReputationCredit = history.LastCredit;
         offender.HasBreachedContract = history.HasBreached;
         foreach (var entry in history.Events) ApplyReputation(offender, entry);
         if (history.Events.All(e => e.Victim < 0)) offender.ReputationClaims = null;
-        Emit(EventKind.Info, s: $"«{claimant.Name}» отказалась от претензий к вам.", only: id);
-        return null;
+        Emit(EventKind.Info, s: $"«{claimant.Name}» отказалась от прежних претензий к вам.", only: offender.Id);
     }
 
-    private static void RecordReputation(Player p, ReputationEvent entry)
+    private void RecordReputation(Player p, ReputationEvent entry)
     {
+        entry.Id = S.NextId++;
         var events = p.ReputationClaims?.Events;
         if (events != null && (entry.Victim >= 0 || events.Count == 0 || events[^1].Victim >= 0 || events[^1].Turn != entry.Turn))
             events.Add(entry);

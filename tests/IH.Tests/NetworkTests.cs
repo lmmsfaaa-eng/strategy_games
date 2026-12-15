@@ -11,6 +11,43 @@ namespace IH.Tests;
 public class NetworkTests
 {
     [Fact]
+    public void Cancelling_ready_keeps_the_turn_deadline_and_updates_both_clients()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "ih-ready-" + Guid.NewGuid().ToString("N"));
+        var server = new GameServer(new ServerOptions { Port = 0, Quiet = true, SaveDir = dir, AutosaveEvery = 0 });
+        var a = new NetClient { Name = "A" };
+        var b = new NetClient { Name = "B" };
+        var clients = new[] { a, b };
+        server.Start();
+        try
+        {
+            foreach (var client in clients) client.Connect("127.0.0.1", server.Port);
+            Assert.True(Until(server, clients, () => clients.All(c => c.State == NetState.Lobby)));
+            a.Send(MsgType.CreateGame, new GameSettings { MapW = 40, MapH = 26, AiCount = 0, MaxPlayers = 2, Seed = 17, TurnTimerSec = 30 });
+            Assert.True(Until(server, clients, () => a.Room != null));
+            b.Send(MsgType.JoinGame, new IntMsg { V = a.Room!.Info.Id });
+            Assert.True(Until(server, clients, () => b.Room != null));
+            a.Send(MsgType.StartGame);
+            Assert.True(Until(server, clients, () => clients.All(c => c.World is { Turn: 1 })));
+            int pid = a.World!.MyId;
+            a.SendCommand(CmdType.EndTurn);
+            Assert.True(Until(server, clients, () => clients.All(c => c.World!.Players[pid].EndedTurn)));
+            Pump(server, clients, 1200);
+            a.SendCommand(CmdType.CancelEndTurn, a.World.Turn);
+            Assert.True(Until(server, clients, () => clients.All(c => !c.World!.Players[pid].EndedTurn)));
+            Assert.Equal(1, a.World.Turn);
+            Assert.InRange(a.World.TimerLeft, 1, 29);
+            Assert.True(a.World.MyTurn);
+        }
+        finally
+        {
+            foreach (var client in clients) client.Dispose();
+            server.Stop();
+            if (Directory.Exists(dir)) Directory.Delete(dir, true);
+        }
+    }
+
+    [Fact]
     public void Diplomatic_data_and_intelligence_stay_private_in_live_deltas_and_reconnect()
     {
         var dir = Path.Combine(Path.GetTempPath(), "ih-test-" + Guid.NewGuid().ToString("N"));

@@ -10,9 +10,10 @@ public sealed class BalanceConfig
     // Leader pressure g = sat((ITR - LeaderDeadzone) / LeaderScale), sat(x) = x / (1 + x), g in [0, 1)
     public double LeaderDeadzone = 0.25;
     public double LeaderScale = 1.0;
-    public double SciencePenalty = 0.45;     // "information vacuum": science x (1 - k*g)
-    public double CulturePenalty = 0.35;     //                       culture x (1 - k*g)
-    public double UpkeepPenalty = 1.2;       // "logistic strain":    upkeep  x (1 + k*g + SprawlPenalty*sat(sprawl))
+    // Readable for old balance files; scientific leadership no longer applies these penalties.
+    public double SciencePenalty = 0.45;
+    public double CulturePenalty = 0.35;
+    public double UpkeepPenalty = 1.2;
     public double SprawlPenalty = 0.5;
     public int BaseHousingPlaces = Housing.BasePlaces;
     public int[] HouseCosts = Housing.Materials.Select(house => house.Cost).ToArray();
@@ -38,6 +39,7 @@ public sealed class Unit
     public int Expires, ShieldPct, ShieldUntil;
     public WorkKind Work;
     public bool Fortified, AutoExplore, QueuedRangedAttack;
+    public List<int> Route = new();
     public UnitDef Def => Rules.Units[Type];
     public int MaxMoves => Def.Moves * Rules.MovePoint;
 }
@@ -158,11 +160,12 @@ public sealed class ReputationHistory
 
 public sealed class ReputationEvent
 {
-    public int Turn, Victim = -1;
+    public int Id, Turn, Victim = -1;
 }
 public sealed class Proposal
 {
-    public int Id, From, To, Expires;
+    public int Id, From, To, Expires, ReplacesContract;
+    public int[] OfferedClaims = Array.Empty<int>(), RequestedClaims = Array.Empty<int>();
     public ProposalKind Kind;
     public TradeSide Offered = new(), Requested = new();
 }

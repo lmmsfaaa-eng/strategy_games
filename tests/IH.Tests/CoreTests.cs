@@ -380,6 +380,8 @@ public class GameTests
         Assert.Equal(0, p.FavorRate); // peace alone gives no approval
 
         // The catalog accepts faith for both military and civilian projects.
+        city.Pop = 3;
+        city.Houses[HouseMaterial.Wood] = 1;
         p.Faith = 1000;
         Assert.Null(Cmd(g, 0, CmdType.SetProduction, city.Id, s: "u:warrior"));
         Assert.Null(Cmd(g, 0, CmdType.BuyFaith, city.Id));
@@ -483,6 +485,7 @@ public class GameTests
         Assert.True(capital.ProdRate >= without.CitiesOf(0).Single().ProdRate);
 
         // a missionary walks into foreign land without open borders and converts the city
+        capital.Pop = 2;
         Assert.Null(Cmd(g, 0, CmdType.Recruit, capital.Id));
         var m = g.UnitsOf(0).Single(u => u.Def.Role == UnitRole.Missionary);
         Assert.Equal(rel.Id, m.Religion);
@@ -490,7 +493,7 @@ public class GameTests
         g.RemoveUnit(m);
         m = g.AddUnit(0, Rules.UnitIndex("missionary"), g.Grid.Nb[foreign.Tile].First(t => g.S.Tiles[t].Passable));
         m.Religion = rel.Id;
-        Assert.False(g.CanEnterTerritory(0, foreign.Tile));
+        Assert.True(g.CanEnterTerritory(0, foreign.Tile)); // Peaceful trespass no longer requires permission.
         Assert.True(g.CanEnter(m, foreign.Tile));
         Assert.NotNull(Cmd(g, 0, CmdType.Preach, m.Id));                         // must stand in a city
         m.Tile = foreign.Tile;                                                   // (walked in)

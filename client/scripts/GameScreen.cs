@@ -72,7 +72,7 @@ public partial class GameScreen : Control
         (Win.Science, "Наука", Ico.Science, Ui.Science, "F6", "Дерево технологий"),
         (Win.Civics, "Культура", Ico.Culture, Ui.Culture, "F7", "Социальные институты"),
         (Win.Branches, "Ветки", Ico.Branch, Ui.Power, "F10", "Магия и особые ветки развития из модов"),
-        (Win.Religion, "Религия", Ico.Faith, Ui.Faith, "F8", "Религии, миссионеры и шаманство. Открывают Обряды предков"),
+        (Win.Religion, "Религия", Ico.Faith, Ui.Faith, "F8", "Религии. Открывают Обряды предков"),
         (Win.Economy, "Экономика", Ico.Gold, Ui.Gold, "F2", "Казна, содержание и ваше положение в системе «Анти-Сноуболл»"),
         (Win.Diplomacy, "Державы", Ico.Favor, Ui.Favor, "F4", "Сделки, договоры, разведка и Всемирный конгресс"),
         (Win.Demographics, "Рейтинг", Ico.Chart, Ui.Good, "F9", "Демография, рейтинг держав и мировые достижения"),
@@ -596,6 +596,14 @@ public partial class GameScreen : Control
         if (tile < 0 || Selected is not { } u || u.Owner != W.MyId) return;
         if (_aiming != null) { StopAiming("Отменено"); return; }
         if (!W.MyTurn) { Toast("Сейчас не ваш ход", true); return; }
+        int occupiedBy = W.UnitsAt(tile).FirstOrDefault(other => other.Owner != W.MyId)?.Owner
+            ?? (W.CityAt(tile) is { } foreign && foreign.Owner != W.MyId ? foreign.Owner : -1);
+        if (occupiedBy >= 0 && W.Players.TryGetValue(occupiedBy, out var nation) && !nation.AtWar && !nation.Neutral)
+        {
+            if (u.Def.Role == UnitRole.Military) ConfirmWar(occupiedBy);
+            else Toast("Гражданский юнит не может атаковать чужой отряд или город", true);
+            return;
+        }
         var batch = _splitUnitIds.Where(id => W.Units.TryGetValue(id, out var other)
             && other.Owner == W.MyId && other.Tile == _splitTile).ToArray();
         ClearStackOrders();
@@ -625,6 +633,11 @@ public partial class GameScreen : Control
 
     private void EndTurn()
     {
+        if (W.Settings.Simultaneous && W.Players.TryGetValue(W.MyId, out var player) && player.Alive && player.EndedTurn)
+        {
+            Net.SendCommand(CmdType.CancelEndTurn, W.Turn);
+            return;
+        }
         if (!W.MyTurn) return;
         Net.SendCommand(CmdType.EndTurn);
     }

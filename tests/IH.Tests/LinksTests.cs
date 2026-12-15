@@ -57,7 +57,8 @@ public class LinksTests
         g.P(0).CivicPoints = 3000; g.P(0).NodePoints = 1000;
         AntiSnowball.Recompute(g);
         Assert.True(g.P(0).Itr > 0.5);
-        Assert.True(g.P(0).Pressure > 0);
+        Assert.Equal(0, g.P(0).Pressure);
+        Assert.Equal(1, g.P(0).SciMult);
         Assert.True(g.P(1).Itr <= 0);
 
         // a laggard gets the low-base discount on institutions and branch nodes others already have

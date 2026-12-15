@@ -183,7 +183,7 @@ public partial class GameScreen
                 int rate = Rate(item);
                 project.AddChild(new Bar(Ui.Prod, 6).Set(Math.Min(d.Prod, cost) / (float)cost, rate / (float)cost));
                 string? blocked = BlockingReason(item);
-                if (blocked != null && item.StartsWith("u:", StringComparison.Ordinal) && d.EmpireHousingFree <= 0)
+                if (blocked != null && item.StartsWith("u:", StringComparison.Ordinal) && d.EmpireHousingFree < 0)
                     blocked += ". Купите дом из списка или уберите проект из начала очереди.";
                 project.AddChild(Ui.Wrap(blocked ?? $"{Math.Min(d.Prod, cost)}/{cost} · {Turns(cost - d.Prod, rate)}",
                     _wrapW - 26, 12, blocked == null ? Ui.Dim : Ui.Gold));
@@ -207,6 +207,7 @@ public partial class GameScreen
                 UnitRole.Worker => unit.Sea ? "Работает на воде." : "Строит улучшения и дороги.",
                 _ => $"Сила {unit.Str} · передвижение {unit.Moves}",
             };
+            tip += "\nОдин житель уходит из города только при появлении юнита. В городе должен остаться хотя бы один.";
             Option("u:" + unit.Id, unit.Name, tip, UnitIcon(unit), Rules.IsStacked(unit) ? Ui.Text : Ui.Good);
         }
         foreach (var building in Rules.Buildings.Where(b => d.Buildings.Contains(b.Id) ||
@@ -226,9 +227,9 @@ public partial class GameScreen
             if (type < 0) return null;
             var def = Rules.Units[type];
             if (!HasRes(def.Needs)) return $"Нужен ресурс: {Rules.Res(def.Needs).Name}";
-            if (Rules.IsStacked(def) && d.EmpireHousingFree <= 0) return "В державе нет свободного жилья";
+            if (d.EmpireHousingFree < 0) return "В державе не хватает жилья";
             if (!W.HasUnitSpace(c.Owner, c.Tile, type)) return "На клетке города нет места";
-            if (def.Role == UnitRole.Settler && c.Pop < 2) return "Нужно как минимум 2 жителя";
+            if (c.Pop < 2) return "Нужен свободный житель; один должен остаться в городе";
             return null;
         }
 
@@ -242,7 +243,11 @@ public partial class GameScreen
             var queue = Ui.RowBtn(built ? "✓ " + name : name, index >= 0 ? $"#{index + 1}" : "",
                 () => Net.SendCommand(CmdType.SetProduction, c.Id, 1, 0, item), tip, icon, built ? Ui.Good : color, 12);
             if (built) queue.AddThemeColorOverride("font_disabled_color", Ui.Good);
-            queue.Disabled = built || reason != null || d.Queue.Length >= Rules.MaxQueue ||
+            int unitType = item.StartsWith("u:", StringComparison.Ordinal) ? Rules.UnitIndex(item[2..]) : -1;
+            bool queueBlocked = unitType >= 0
+                ? !W.Knows(Rules.Units[unitType].Tech) || !HasRes(Rules.Units[unitType].Needs)
+                : reason != null;
+            queue.Disabled = built || queueBlocked || d.Queue.Length >= Rules.MaxQueue ||
                 index >= 0 && (item.StartsWith("b:", StringComparison.Ordinal) || item == Rules.Wealth);
             queue.SizeFlagsHorizontal = SizeFlags.ExpandFill;
             row.AddChild(queue);
@@ -366,7 +371,7 @@ public partial class GameScreen
             b.ThemeTypeVariation = id == me.Civic ? "TabOn" : "Flat";
             b.CustomMinimumSize = new Vector2(380, 0);
             var info = Ui.V(0, Ui.Lbl(c.Effect.Describe(), 12, Ui.Dim));
-            if (c.Id == Rules.ReligionCivic) info.AddChild(Ui.Lbl("Открывает религию и шаманство", 12, Ui.Faith));
+            if (c.Id == Rules.ReligionCivic) info.AddChild(Ui.Lbl("Открывает религию", 12, Ui.Faith));
             if (cost < c.Cost) info.AddChild(Ui.Lbl($"Эффект низкой базы: −{100 - cost * 100 / c.Cost}% (обычная цена {c.Cost})", 12, Ui.Good));
             Add(Ui.H(12, b, info));
         }
@@ -506,15 +511,13 @@ public partial class GameScreen
     }
 
     private int _relName, _relBelief;
-    private bool _showShamanism;
-
-    private bool BranchUnlocked(int index) => Rules.BranchUnlocked(Rules.Branches[index], W.Knows(Rules.ReligionCivic),
+    private bool BranchUnlocked(int index) => Rules.BranchUnlocked(Rules.Branches[index], W.Knows,
         W.Me.Nodes, index < W.Me.BranchCurrent.Length ? W.Me.BranchCurrent[index] : null);
 
     private bool ShowBranch(int index)
     {
         var branch = Rules.Branches[index];
-        return branch.Id != Rules.ShamanismBranch && BranchUnlocked(index)
+        return BranchUnlocked(index)
             && (branch.Nodes.Any(node => W.Me.Nodes.Contains(node.Id) || node.Requires.All(W.Knows))
                 || (index < W.Me.BranchCurrent.Length && W.Me.BranchCurrent[index].Length > 0));
     }
@@ -523,16 +526,8 @@ public partial class GameScreen
 
     private void OpenBranch(int index)
     {
-        if (Rules.Branches[index].Id == Rules.ShamanismBranch)
-        {
-            _showShamanism = true;
-            Toggle(Win.Religion, true);
-        }
-        else
-        {
-            _branchTab = index;
-            Toggle(Win.Branches, true);
-        }
+        _branchTab = index;
+        Toggle(Win.Branches, true);
     }
 
     private void BuildReligion()
@@ -540,20 +535,9 @@ public partial class GameScreen
         var me = W.Me;
         _windowTitle.Text = "Религия";
         bool knowsRites = W.Knows(Rules.ReligionCivic);
-        int shamanism = Enumerable.Range(0, Rules.Branches.Count).FirstOrDefault(i => Rules.Branches[i].Id == Rules.ShamanismBranch, -1);
-        bool shamanismOpen = shamanism >= 0 && BranchUnlocked(shamanism);
-        if (shamanismOpen)
-        {
-            Add(Ui.Flow(6,
-                Ui.Btn("Вера и религии", () => { _showShamanism = false; _windowScroll.ScrollHorizontal = 0; RebuildWindow(); },
-                    variation: !_showShamanism ? "TabOn" : null),
-                Ui.Btn("Шаманство", () => { _showShamanism = true; _windowScroll.ScrollHorizontal = 0; RebuildWindow(); },
-                    variation: _showShamanism ? "TabOn" : null)));
-            if (_showShamanism) { BuildBranchDetails(shamanism); return; }
-        }
         if (!knowsRites && me.MyReligion == 0)
         {
-            Note("Примите институт «Обряды предков», чтобы основать религию, нанимать миссионеров и изучать шаманство.");
+            Note("Примите институт «Обряды предков», чтобы открыть религию.");
             Add(Ui.Btn("Открыть культуру", () => Toggle(Win.Civics, true)));
             return;
         }
@@ -641,7 +625,7 @@ public partial class GameScreen
         Line(grid, "Содержание зданий", Cost(me.BuildingUpkeep));
         Line(grid, "Содержание городов (бюрократия)", Cost(me.CityMaint));
         Line(grid, "Содержание дорог", Cost(me.RoadUpkeep));
-        Line(grid, "«Логистический надрыв» (штраф лидера)", Cost(me.StrainCost), me.StrainCost > 0 ? Ui.Bad : null);
+        Line(grid, "Дополнительное содержание большой державы", Cost(me.StrainCost), me.StrainCost > 0 ? Ui.Bad : null);
         Line(grid, "Итого за ход", Ui.Signed(me.GoldRate), me.GoldRate < 0 ? Ui.Bad : Ui.Gold, true);
         var stock = Table();
         Line(stock, "В казне", me.Gold.ToString(), Ui.Gold, true);
@@ -670,16 +654,14 @@ public partial class GameScreen
 
         Heading("Анти-Сноуболл: ваше положение в мире");
         Add(Ui.Lbl($"Индекс технологического разрыва (ITR): {me.Itr:+0.00;−0.00}", 15, null, true));
-        if (me.Pressure > 0.005f)
+        if (me.Itr > 0.25f)
         {
-            Add(Ui.Lbl($"Вы оторвались от остального мира. Давление лидера: {me.Pressure * 100:0}%", 14, Ui.Bad));
-            Add(Ui.Lbl($"• Информационный вакуум: наука ×{me.SciMult:0.00}, культура ×{me.CulMult:0.00}", 14));
-            Add(Ui.Lbl($"• Логистический надрыв: содержание ×{me.UpkeepMult:0.00}", 14));
+            Add(Ui.Lbl("Вы опережаете другие державы. За научное лидерство нет штрафов к науке, культуре или содержанию.", 14, Ui.Science));
         }
         else if (me.Lag > 0.005f)
         {
             Add(Ui.Lbl($"Вы отстаёте от мира — действуют бонусы догоняющего ({me.Lag * 100:0}%).", 14, Ui.Good));
-            Add(Ui.Lbl("• Эффект низкой базы: технологии, институты и узлы веток, уже открытые другими, стоят дешевле; ваши голоса в конгрессе весят больше", 14));
+            Add(Ui.Lbl("• Технологии, открытые державами с установленным контактом, стоят дешевле. Соглашение об открытии научных сведений для скидки не требуется.", 14));
             Add(Ui.Lbl($"• Научное эхо от мирных контактов с развитыми державами: +{me.EchoBonus} науки за ход (больше при открытых границах)", 14));
         }
         else Add(Ui.Lbl("Вы идёте вровень с миром: ни штрафов лидера, ни бонусов догоняющего.", 14, Ui.Dim));
@@ -858,7 +840,7 @@ public partial class GameScreen
         Topic(Ico.City, Ui.Prod, "Города", "Жители обрабатывают клетки вокруг города: пища растит население, производство строит, коммерция делится на науку и золото. Рабочие улучшают клетки и подключают ресурсы: бонусные усиливают клетку, стратегические нужны для юнитов, роскошь поднимает довольство.");
         Topic(Ico.Sword, Ui.Good, "Маршруты и разведка", "Наведите курсор на разведанную клетку, чтобы увидеть маршрут и ход прибытия. Число 1 означает текущий ход. Щёлкните ПКМ, чтобы отдать приказ. Авторазведка ищет доступные края тумана, а север и юг карты соединены так же, как запад и восток.");
         Topic(Ico.Science, Ui.Science, "Наука и культура", $"Выберите любую цель в дереве. Игра сама изучит её предпосылки по порядку. Деревья подпитывают друг друга: каждая технология добавляет {Rules.Inspiration * 100:0}% своей цены к текущему институту, и наоборот.");
-        Topic(Ico.Branch, Ui.Power, "Ветки развития", "Магия и ветки из модов растут параллельно. Узлы дают бонусы, юнитов, здания и действия. Обряды предков открывают шаманство во вкладке «Религия» (F8).");
+        Topic(Ico.Branch, Ui.Power, "Ветки модов", "Дополнительные ветки появляются только при включении соответствующих модов. Их требования и возможности задаются самими модами.");
         Topic(Ico.Faith, Ui.Faith, "Религия", "Вера покупает мирные проекты и основывает религию. Верование действует в каждом городе, который ей следует; религия расходится сама и с миссионерами. Единая вера успокаивает города и сближает державы.");
         Topic(Ico.Favor, Ui.Favor, "Державы и конгресс", "В разделе «Державы» (F4) заключают сделки, открывают границы, создают оборонительные союзы и делятся показателями. Одобрение можно обменять, потратить на разведку или отдать как голоса в конгрессе.");
         Topic(Ico.Sword, Ui.Bad, "Война", "Перед атакой наведите курсор на врага: панель покажет шанс победы и урон. Холмы, лес, укрепление и стены помогают обороне. Долгая война утомляет ваши города.");

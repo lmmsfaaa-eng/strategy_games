@@ -5,7 +5,7 @@ namespace IH.Shared;
 [Flags]
 public enum StatAccess : byte { None = 0, Economy = 1, Development = 2, Territory = 4, All = 7 }
 
-public enum DealKind : byte { GoldPerTurn, Resource, Passage, Statistics, Alliance, NonAggression, Friendship }
+public enum DealKind : byte { GoldPerTurn, Resource, Passage, Statistics, Alliance, NonAggression, Friendship, WaiveClaims }
 public enum ContractAction : byte { ProposeEnd, AcceptEnd, DeclineEnd, Breach }
 public enum TradeIntent : byte { Empty, Gift, Demand, Exchange }
 
@@ -74,9 +74,10 @@ public static class TradeTerms
             DealKind.Alliance => "оборонительный союз",
             DealKind.NonAggression => "гарантия ненападения",
             DealKind.Friendship => "дружба",
+            DealKind.WaiveClaims => "отказ от прежних претензий",
             _ => "",
         };
-        if (clause.Kind == (byte)DealKind.Friendship) return asset;
+        if (clause.Kind is (byte)DealKind.Friendship or (byte)DealKind.WaiveClaims) return asset;
         return clause.Turns == 0 ? $"{asset} бессрочно" : $"{asset} на {clause.Turns} х.";
     }
 
@@ -107,6 +108,7 @@ public static class TradeTerms
                 DealKind.Statistics => value > 0 && value <= (int)StatAccess.All,
                 DealKind.Passage or DealKind.Alliance or DealKind.NonAggression => value == 1,
                 DealKind.Friendship => value == 1 && turns == 0,
+                DealKind.WaiveClaims => value == 1 && turns == 0,
                 _ => false,
             };
             if (!valid || !seen.Add((category, category == DealKind.Resource ? value : 0))) return false;

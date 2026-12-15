@@ -181,7 +181,7 @@ public static class Rules
     private static readonly UnitDef[] BaseUnits =
     {
         new("settler", "Поселенец", 60, 0, 2, null, UnitRole.Settler),
-        new("worker", "Рабочий", 35, 0, 2, null, UnitRole.Worker),
+        new("worker", "Строитель", 35, 0, 2, null, UnitRole.Worker),
         new("scout", "Разведчик", 15, 1, 2, "hunting", UnitRole.Scout, Sight: 2),
         new("warrior", "Воин", 15, 2, 1, null),
         new("archer", "Лучник", 25, 3, 1, "archery", CityDefPct: 50),
@@ -1011,8 +1011,8 @@ public static class Rules
     public static NodeDef? Node(string? id) => id != null && _nodes.TryGetValue(id, out var n) ? n : null;
     public static BranchDef? BranchOf(string nodeId) => Branches.FirstOrDefault(b => b.Nodes.Any(n => n.Id == nodeId));
 
-    public static bool BranchUnlocked(BranchDef branch, bool knowsRites, IEnumerable<string> nodes, string? current)
-        => branch.Id != ShamanismBranch || knowsRites || branch.Nodes.Any(n => nodes.Contains(n.Id) || n.Id == current);
+    public static bool BranchUnlocked(BranchDef branch, Func<string, bool> knows, IEnumerable<string> nodes, string? current)
+        => branch.Nodes.Any(n => nodes.Contains(n.Id) || n.Id == current || n.Requires.All(knows));
 
     /// <summary>Human-readable name of anything a node may require, with the tree it comes from.</summary>
     public static string RequirementName(string id)

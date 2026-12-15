@@ -86,10 +86,6 @@ public sealed class ClientWorld
                 return -1;
             if (occupants[to].Any(other => other.Owner != u.Owner && !CanAttack(to, other.Owner))) return -1;
             if (CityAt(to) is { } city && city.Owner != u.Owner && !CanAttack(to, city.Owner)) return -1;
-            int owner = Tiles[to].Owner;
-            if (u.Def.Role != UnitRole.Missionary && owner >= 0 && owner != u.Owner &&
-                Players.TryGetValue(owner, out var p) && !p.AtWar && !p.OpenBorders && !p.Neutral)
-                return -1;
             return c;
         }, 6000);
     }

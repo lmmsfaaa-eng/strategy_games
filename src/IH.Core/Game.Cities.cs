@@ -7,7 +7,7 @@ public sealed partial class Game
     private int HouseCost(HousingDef house) => Math.Max(1, Bal.HouseCosts?.ElementAtOrDefault((int)house.Material) is > 0 and var cost ? cost : house.Cost);
     private int HousePlaces(HousingDef house) => Math.Max(1, Bal.HousePlaces?.ElementAtOrDefault((int)house.Material) is > 0 and var places ? places : house.Places);
     public int CityHousingCapacity(City c) => Math.Max(1, Bal.BaseHousingPlaces) + Housing.Materials.Sum(h => HousePlaces(h) * c.HouseCount(h.Material));
-    public int HousingUsed(Player p) => CitiesOf(p.Id).Sum(c => c.Pop) + UnitsOf(p.Id).Count(u => Rules.IsStacked(u.Def));
+    public int HousingUsed(Player p) => CitiesOf(p.Id).Sum(c => c.Pop) + UnitsOf(p.Id).Count();
     public bool HasRecruitHousing(Player p) => p.Neutral || HousingUsed(p) < CitiesOf(p.Id).Sum(CityHousingCapacity);
     private bool ActiveImprovement(Player p, Improvement kind) => S.Tiles.Any(t => t.Owner == p.Id && t.Improvement == kind && t.FireTurns == 0);
     public bool CanGrow(Player p, City c) => c.Pop < CityHousingCapacity(c) && HasRecruitHousing(p);
@@ -82,7 +82,7 @@ public sealed partial class Game
     {
         if (type >= 0)
         {
-            if (Rules.Units[type].Role == UnitRole.Settler) c.Pop--;
+            c.Pop--;
             AddUnit(p.Id, type, c.Tile).Moves = 0;
         }
         else if (Housing.Project(item) is { } house)

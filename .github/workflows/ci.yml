@@ -65,11 +65,12 @@ jobs:
           cp ~/godot/templates/* "$HOME/.local/share/godot/export_templates/$GODOT_VERSION.stable.mono/"
           GODOT="$HOME/godot/Godot_v$GODOT_VERSION-stable_mono_linux_x86_64/Godot_v$GODOT_VERSION-stable_mono_linux.x86_64"
           mkdir -p client/export
-          "$GODOT" --headless --path client --import || true
+          "$GODOT" --headless --path client --import
           "$GODOT" --headless --path client --export-release "Windows Desktop" export/InfiniteHorizons.exe
+          dotnet publish client/IH.Client.csproj -c ExportRelease -r win-x64 --self-contained true -p:DebugType=none -o client/export/data_IH.Client_windows_x86_64
           test -s client/export/InfiniteHorizons.exe
           test -s client/export/data_IH.Client_windows_x86_64/IH.Client.dll
-          test -s client/export/data_IH.Client_windows_x86_64/steam_api64.dll
+          test -s client/export/data_IH.Client_windows_x86_64/coreclr.dll
 
       - name: Publish server and launcher for Windows
         run: |
@@ -83,6 +84,7 @@ jobs:
           test -s dist/launcher/InfiniteHorizonsLauncher.exe
           printf '%s\n' "$VERSION" > dist/version.txt
           cp dist/version.txt client/export/version.txt
+          cp PLAY_KUZUA.md client/export/PLAY_KUZUA.md
           (cd client/export && zip -qr ../../dist/InfiniteHorizons-win-x64.zip .)
           cp dist/launcher/InfiniteHorizonsLauncher.exe dist/
           echo "VERSION=$VERSION" >> "$GITHUB_ENV"
@@ -104,7 +106,7 @@ jobs:
             fi
           else
             gh release create "$VERSION" --target "$GITHUB_SHA" --draft --title "Infinite Horizons — Kuzua · $VERSION" \
-              --notes "Скачайте InfiniteHorizonsLauncher.exe, положите в отдельную папку и запустите. Лаунчер установит Kuzua и будет скачивать обновления."
+              --notes "Скачайте InfiniteHorizonsLauncher.exe, положите в отдельную папку и запустите. Лаунчер проверяет и загружает обновления при открытии. Прерванная загрузка продолжится, если сервер поддерживает докачку."
           fi
 
           gh release upload "$VERSION" --clobber \

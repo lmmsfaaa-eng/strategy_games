@@ -51,6 +51,7 @@ public class UnitStackTests
         var g = GameTests.New(2, 0);
         var city = FoundCapital(g, 0);
         city.Pop = 3;
+        city.Houses[HouseMaterial.Wood] = 2;
         var guard = Add(g, 0, "worker", city.Tile);
         Add(g, 0, "worker", city.Tile);
         Add(g, 0, "worker", city.Tile);
@@ -161,17 +162,17 @@ public class UnitStackTests
     }
 
     [Fact]
-    public void Rites_open_religion_and_shamanism_independently()
+    public void Mod_requirements_are_independent_of_the_base_religion_unlock()
     {
         var g = GameTests.New(2, 0);
         var city = FoundCapital(g, 0);
         var p = g.P(0);
         p.Faith = 500;
         Assert.NotNull(Cmd(g, 0, CmdType.FoundReligion, 0, 0));
-        Assert.NotNull(Cmd(g, 0, CmdType.SetNode, s: "sh_spirits"));
+        Assert.Null(Cmd(g, 0, CmdType.SetNode, s: "sh_spirits"));
         Assert.Equal(500, p.Faith);
         g.RefreshEconomy(p);
-        Assert.Equal(0, p.BranchRate[Rules.ShamanismBranch]);
+        Assert.True(p.BranchRate[Rules.ShamanismBranch] > 0);
 
         p.Civics.Add(Rules.ReligionCivic);
         Assert.Null(Cmd(g, 0, CmdType.SetNode, s: "sh_spirits"));
