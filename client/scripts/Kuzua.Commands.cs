@@ -31,7 +31,7 @@ public partial class Kuzua
         var orders = Ui.H(6, _routeOrder, _stopOrder, _unloadOrder);
         SetupTactics();
         SetupFleet();
-        _cancelRecruit = Ui.Btn("Отменить последнего", () =>
+        _cancelRecruit = Ui.Btn("Отменить найм", () =>
         {
             if (_selectedSite != null) Send("cancelRecruit", _sites.IndexOf(_selectedSite),0,Vector2.Zero);
         }, "Вернуть материалы за последний заказ");
@@ -48,7 +48,7 @@ public partial class Kuzua
             if (_embark==null) ClearTargetMode();
         },"Подведите до шести человек к своей верфи, затем выберите берег. Бронемашины остаются на суше.");
         _cross.Hide();
-        _commandPanel = Ui.Card(Ui.V(6, _selectionTitle, _selectionDetails, actions, InfrastructureButtons(), orders, _tactics, Ui.H(5,_rally,_cancelRecruit,_advance,_cross), SetupDrills(), SetupPort(), _fitOut, _commandHint), 13,
+        _commandPanel = Ui.Card(Ui.V(6, _selectionTitle, _selectionDetails, actions, SetupRecruitment(), InfrastructureButtons(), orders, _tactics, Ui.H(5,_rally,_cancelRecruit,_advance,_cross), SetupDrills(), SetupPort(), _fitOut, _commandHint), 13,
             new Color("#202d2b"), new Color("#526559"));
         _commandPanel.SetAnchorsAndOffsetsPreset(LayoutPreset.BottomLeft);
         _commandPanel.GrowVertical = GrowDirection.Begin;
@@ -111,7 +111,7 @@ public partial class Kuzua
         ShowDrills();
         ShowPort();
         BoardingButton();
-        _cancelRecruit.Visible = CanRally && _selectedSite!.Recruits.Count > 0;
+        RefreshRecruitment();
         bool labor = _selected.Any(w => w.Job == UnitJob.Laborer);
         _routeOrder.Visible = _unloadOrder.Visible = labor;
         _stopOrder.Visible = _selected.Count > 0;
@@ -147,15 +147,19 @@ public partial class Kuzua
         else if (_selectedSite is { } site && _sites.Contains(site) && SiteIsOnMap(site))
         {
             _selectionTitle.Text = site.Type == SiteType.Warehouse && site.Owner == LocalOwner && site.Ready
-                ? $"Склад · {Stages[site.Tier-1].Name}" : NameOf(site.Type);
+                ? $"Склад · {Stages[site.Tier-1].Name}"
+                : site.Type == SiteType.Barracks && KnownSite(site).Ready ? CampStages[KnownSite(site).Tier-1].Name : NameOf(site.Type);
             if (LocalKnowledge(site) == SiteKnowledge.Seen && ExtractedGood(site.Type)<0)
-                _selectionTitle.Text += site.Ready ? $" · {Strength(site.Type)-site.Wear}/{Strength(site.Type)}" : site.Wear>0 ? " · Руины" : " · Стройка";
-            _selectionDetails.Text = LocalKnowledge(site) == SiteKnowledge.Remembered ? "Так объект выглядел во время последней разведки"
+                _selectionTitle.Text += site.Ready ? $" · {Strength(site.Type,site.Tier)-site.Wear}/{Strength(site.Type,site.Tier)}" : site.Wear>0 ? " · Руины" : " · Стройка";
+            _selectionDetails.Text = LocalKnowledge(site) == SiteKnowledge.Remembered ? LastSeenText(KnownSite(site))
                 : ExtractedGood(site.Type) >= 0 ? DepositInfo(site)
                 : site.Owner == LocalOwner ? TrainingSummary(site) + StockSummary(site)
                 : "Чужое здание";
             if(site.Owner==LocalOwner && site.Ready && Recipes.ContainsKey(site.Type))
             {
+                if (ProjectPercent(Project.Guild,site.Owner) is int guild && guild>0)
+                    _selectionDetails.Text+=$"\nГильдия мастеров · скорость +{guild}%";
+                if (MetalRate(site.Owner,site.Type) > 1) _selectionDetails.Text += "\nКлановая кузня · скорость +25%";
                 if(PlantRates().TryGetValue(site.Owner,out double rate) && rate<.999)
                     _selectionDetails.Text+=$"\nСнабжение цехов {rate:P0} · фермы добавляют мощность";
             }
@@ -181,8 +185,9 @@ public partial class Kuzua
                 ? damaged.Ready ? "Ремонт · выберите рабочего и нажмите ПКМ по зданию. 1 бревно = 40 прочности."
                     : "Восстановление · выберите рабочих и нажмите ПКМ по руинам."
             : _selected.Count > 0 ? "ПКМ: приказ · Shift: добавить к выделению · Ctrl+1–9: группа"
+            : !Explored(Mouse) ? "Неизведанные земли · отправьте отряд на разведку"
             : GroundDescription(Mouse) is { Length: > 0 } terrain ? terrain
-            : "WASD · камера    Колесо · масштаб    Зажать колесо · поворот";
+            : "Край экрана или зажатое колесо · камера    Q/E · поворот";
     }
 
     private string? PlacementIssue(Vector2 point, bool authority = false, SiteType? planned = null)
@@ -202,7 +207,7 @@ public partial class Kuzua
         if (RingWorld && (TerrainAt(point) is GroundKind.Peak or GroundKind.Lake || (!narrow && Obstacles.Any(o => Gap(point, o.Center) < o.Radius + 42)))) return "Нужна площадка вдали от гор и воды";
         if (RingWorld && !narrow && (Bank(point)<38 || Crest(point)>-38)) return "Нужна ровная площадка";
         if (TerrainAt(point) == GroundKind.Contaminated) return "Строительство здесь запрещено из-за заражения";
-        if (_sites.Any(s => (authority || SiteIsOnMap(s)) && !(s.Type==SiteType.Forest && s.Remaining==0) && Gap(s.Position,point)<(narrow && (s.Type is SiteType.Gate or SiteType.Wall)?26:(kind==SiteType.Warehouse || s.Type==SiteType.Warehouse ? WarehouseRadius+36 : 105))))
+        if (_sites.Any(s => (authority ? !(s.Type==SiteType.Forest && s.Remaining==0) : SiteIsOnMap(s) && !KnownDepleted(s)) && Gap(s.Position,point)<(narrow && (s.Type is SiteType.Gate or SiteType.Wall)?26:(kind==SiteType.Warehouse || s.Type==SiteType.Warehouse ? WarehouseRadius+36 : 105))))
             return "Слишком близко к зданию или месторождению";
         if (Starts.Any(start => GapSquared(MapPosition(start), point) < 105 * 105 &&
                 !_sites.Any(s => s.Position == MapPosition(start)))) return "Стартовое место другого игрока";
@@ -252,7 +257,7 @@ public partial class Kuzua
     {
         var tree=TreeAt(screen ?? ScreenAt(point));
         if(tree!=null) return tree;
-        return _sites.Where(s=>s.Type!=SiteType.Forest && SiteIsOnMap(s) && (ExtractedGood(s.Type)<0 || s.Remaining>0) &&
+        return _sites.Where(s=>s.Type!=SiteType.Forest && SiteIsOnMap(s) && !KnownDepleted(s) &&
             Gap(s.Position,point)<Math.Max(44,Footprint(s))).MinBy(s=>GapSquared(s.Position,point));
     }
 

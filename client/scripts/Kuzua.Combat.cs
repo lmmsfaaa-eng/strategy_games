@@ -12,26 +12,27 @@ public partial class Kuzua
         double Interval, SiteType Trainer, CargoNeed[] Cost);
     private static readonly Dictionary<UnitJob, UnitSpec> Units = new()
     {
-        [UnitJob.Laborer] = new("Рабочий", "worker", 55, 112, 0, 0, 0, SiteType.Warehouse, new[] { Need(GoodsId.Logs, 6) }),
-        [UnitJob.Scout] = new("Разведчик", "scout", 52, 155, 22, 6, .8, SiteType.Warehouse, new[] { Need(GoodsId.Boards, 3) }),
-        [UnitJob.Guard] = new("Страж", "warrior", 100, 103, 26, 18, .85, SiteType.Barracks, new[] { Need(GoodsId.Tools, 1), Need(GoodsId.Steel, 2) }),
-        [UnitJob.Archer] = new("Лучник", "archer", 65, 105, 100, 13, 1.25, SiteType.Barracks, new[] { Need(GoodsId.Boards, 4) }),
-        [UnitJob.Spear] = new("Копейщик", "spearman", 92, 95, 35, 13, .85, SiteType.Barracks, new[] { Need(GoodsId.Steel, 2), Need(GoodsId.Armor, 1) }),
-        [UnitJob.Armor] = new("Бронемашина", "tank", 210, 86, 125, 28, 1.5, SiteType.Assembly, new[] { Need(GoodsId.VehicleKit, 1) }),
+        [UnitJob.Laborer] = new("Строитель", "worker", 55, 84, 23, 7, 1.1, SiteType.Warehouse, new[] { Need(GoodsId.Logs, 6) }),
+        [UnitJob.Scout] = new("Разведчик", "scout", 52, 116, 22, 6, .8, SiteType.Barracks, new[] { Need(GoodsId.Boards, 3) }),
+        [UnitJob.Guard] = new("Страж", "warrior", 100, 77, 26, 18, .85, SiteType.Barracks, new[] { Need(GoodsId.Tools, 1), Need(GoodsId.Steel, 2) }),
+        [UnitJob.Archer] = new("Лучник", "archer", 65, 79, 100, 13, 1.25, SiteType.Barracks, new[] { Need(GoodsId.Boards, 4) }),
+        [UnitJob.Spear] = new("Копейщик", "spearman", 92, 71, 35, 13, .85, SiteType.Barracks, new[] { Need(GoodsId.Steel, 2), Need(GoodsId.Armor, 1) }),
+        [UnitJob.Armor] = new("Бронемашина", "tank", 210, 65, 125, 28, 1.5, SiteType.Barracks, new[] { Need(GoodsId.VehicleKit, 1) }),
     };
 
     private static IEnumerable<int> SupplyGoods(SiteType type) =>
         (Recipes.TryGetValue(type, out var recipe) ? recipe.Input : Array.Empty<CargoNeed>())
+        .Concat(CoalFiring.TryGetValue(type,out var alternative) ? alternative.Input : Array.Empty<CargoNeed>())
         .Concat(Units.Values.Where(u => u.Trainer == type).SelectMany(u => u.Cost))
         .Select(i => i.Good).Where(good => recipe == null || good != recipe.Output).Distinct();
 
     private void VerifyCombat()
     {
-        var factory = new Site(SiteType.Assembly, new Vector2(720, 340));
+        var factory = new Site(SiteType.Barracks, new Vector2(720, 340)) { Tier = 3 };
         factory.Stock[(int)GoodsId.VehicleKit] = 1;
         _sites.Add(factory);
         int before = _workers.Count;
-        ApplyOrder(1, "train", (int)UnitJob.Armor, 0, Vector2.Zero, 0, Array.Empty<int>());
+        ApplyOrder(1, "train", (int)UnitJob.Armor, _sites.IndexOf(factory), Vector2.Zero, 0, Array.Empty<int>());
         for (int i = 0; i < 200; i++) Simulate(.1);
         if (_workers.Count != before + 1 || _workers[^1].Job != UnitJob.Armor) { GetTree().Quit(1); return; }
         var armor = _workers[^1];
@@ -73,11 +74,16 @@ public partial class Kuzua
         }
     }
 
+    private readonly record struct FighterStrike(Worker Attacker,Worker Defender,int Damage);
+    private readonly List<FighterStrike> _fighterStrikes = new();
+    private bool _collectFighterStrikes;
+
     private void TickFighter(Worker fighter, double seconds)
     {
         var spec = Units[fighter.Job];
         fighter.AttackCooldown = Math.Max(0, fighter.AttackCooldown - seconds);
-        if (fighter.Enemy is { Health: <= 0 } or { Aboard:true }) fighter.Enemy = null;
+        if (fighter.Enemy is { } quarry &&
+            (quarry.Health <= 0 || quarry.Aboard || !Observes(fighter.Owner,quarry.Position))) fighter.Enemy = null;
         var enemy = fighter.Stance == Stance.Normal ? fighter.Enemy : TacticalTarget(fighter,spec.Range);
         if (enemy == null && _raidTargets.FirstOrDefault(item => item.Worker == fighter).Target is { } target)
         {
@@ -112,16 +118,10 @@ public partial class Kuzua
             {
                 if (fighter.AttackCooldown == 0)
                 {
-                    int damage = Impact(fighter,enemy);
-                    enemy.Health = Math.Max(0, enemy.Health - damage);
-                    BattleCue(fighter.Owner);
-                    if (enemy.Owner != fighter.Owner) BattleCue(enemy.Owner);
+                    int damage=Impact(fighter,enemy);
+                    if(_collectFighterStrikes) _fighterStrikes.Add(new FighterStrike(fighter,enemy,damage));
+                    else Hurt(enemy,damage,fighter.Owner,fighter);
                     fighter.AttackCooldown = spec.Interval;
-                    if (enemy.Health == 0)
-                    {
-                        enemy.Amount = 0;
-                        _raidTargets.RemoveAll(t => t.Worker == enemy);
-                    }
                 }
                 if (fighter.Escort is { } convoy && Gap(fighter.Position, PositionOf(convoy)) > 27)
                     Advance(PositionOf(convoy));

@@ -72,10 +72,13 @@ public partial class Kuzua
                 (time < .01 ? " · ожидание причала" : $" · {System.Math.Ceiling(time)} с");
         }
         if (caravan.Origin>=0 && (caravan.Owner==LocalOwner || caravan.Partner==LocalOwner))
-            return (caravan.Waiting?"Путь закрыт · ПКМ для объезда\n":"")+(caravan.Returning?"Обратный путь":"К партнёру")+" · "+(caravan.Amount==0?"Пусто":ListGoods(LoadOf(caravan)));
+        {
+            int boost=ProjectPercent(Project.Road,caravan.Owner)+(BetweenNations(caravan)?RouteBoost(caravan.Owner,caravan.Partner):0);
+            return (caravan.Waiting?"Путь закрыт · ПКМ для объезда\n":"")+(caravan.Returning?"Обратный путь":"К партнёру")+
+                " · "+(caravan.Amount==0?"Пусто":ListGoods(LoadOf(caravan)))+(boost==0?"":$"\nСкорость без охраны +{boost}%");
+        }
         if (caravan.Owner != LocalOwner)
             return $"{PartyName(caravan.Owner)} · груз неизвестен\nПКМ с рабочим — перехват. Бойцы вступят в бой с охраной.";
-        if(caravan.Processing) return $"Ожидает переработки · {Goods[caravan.TollGood]} ×{caravan.TollCount}";
         var destination = _sites[caravan.Target];
         var arrival = ShipmentDuration(PositionOf(caravan), destination.Position);
         return $"{Goods[caravan.Good]} ×{caravan.Amount} · {PartyName(destination.Owner)}\n" +

@@ -40,7 +40,8 @@ public partial class Kuzua
         _eventCard.MouseFilter = MouseFilterEnum.Pass;
         _eventText.MouseFilter=MouseFilterEnum.Ignore;
         _eventCard.GuiInput+=ev=>{
-            if(ev is InputEventMouseButton {Pressed:true,ButtonIndex:MouseButton.Left} && _eventText.Text.StartsWith("Рынок ·"))
+            if(ev is InputEventMouseButton {Pressed:true,ButtonIndex:MouseButton.Left} && (_eventText.Text.StartsWith("Караван отправлен ·",StringComparison.Ordinal) ||
+                _eventText.Text.Contains("отправляет вам",StringComparison.Ordinal)))
                 TradeWindow();
         };
         _eventText.MouseFilter = MouseFilterEnum.Ignore;

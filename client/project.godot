@@ -7,7 +7,7 @@ config_version=5
 [application]
 
 config/name="Kuzua"
-config/version="1.15.2"
+config/version="1.16.0"
 config/use_custom_user_dir=true
 config/custom_user_dir_name="KuzuaRts"
 run/main_scene="res://main.tscn"

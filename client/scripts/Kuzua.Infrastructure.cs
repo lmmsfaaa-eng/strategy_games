@@ -6,7 +6,6 @@ namespace IH.Client;
 
 public partial class Kuzua
 {
-    private float _orbit;
     private HBoxContainer _infrastructure=null!;
     private Button _useBuilding=null!, _resumeCart=null!, _recallCart=null!;
     private static int YardSize(Site site)=>180+site.Yard*100;
@@ -31,10 +30,10 @@ public partial class Kuzua
         if (site.Remaining==0) return "Участок исчерпан";
         double rate=0;
         foreach(var worker in _workers.Where(w=>w.Source==site && w.Destination!=null && w.Health>0))
-            rate+=1/(GatherSeconds(site)+2*Gap(site.Position,worker.Destination!.Position)/(112*TravelSpeed(site.Position)));
-        if(OreMine(site.Type)) rate=Math.Min(rate,OreSlots(site)/OreSlotSeconds);
-        string capacity=OreMine(site.Type)?$" · до {OreSlots(site)*60/OreSlotSeconds:F1} ед./мин":"";
-        return $"Осталось {site.Remaining}{capacity} · "+(rate==0?"нет добычи":$"примерно {Math.Ceiling(site.Remaining/rate)} с до истощения");
+            rate+=1/(GatherSeconds(site,worker.Owner)+2*Gap(site.Position,worker.Destination!.Position)/(Units[worker.Job].Speed*TravelSpeed(site.Position)));
+        if (IsMine(site.Type)) rate = Math.Min(rate, 1/GatherSeconds(site));
+        string queue = IsMine(site.Type) ? $" · 1 место · {GatherSeconds(site):0.#} с/шт.\n{MineSummary(site)}" : "";
+        return $"Осталось {site.Remaining}{queue} · "+(rate==0?"нет добычи":$"≈ {Math.Ceiling(site.Remaining/rate)} с до истощения");
     }
 
     private Control InfrastructureButtons()
@@ -65,7 +64,7 @@ public partial class Kuzua
             SiteType.Gate=>s.Open?"Закрыть ворота":"Открыть ворота",
             SiteType.Market=>"Открыть рынок",
             SiteType.Assembly=>s.Filter==(int)GoodsId.MachineParts?"Вернуть штатную сборку":"Сборка без двигателя",
-            SiteType.IronMine or SiteType.CoalMine or SiteType.NickelMine=>"Расширить рудник +50%",
+            SiteType.IronMine or SiteType.CoalMine or SiteType.NickelMine=>"Ускорить добычу · +50%",
             _=>"Расширить двор +100 · 8 досок и 6 камня"
         };
         var cart=InspectedCaravan;
@@ -87,7 +86,7 @@ public partial class Kuzua
             }
             foreach(var input in OreExpansion) depot.Stock[input.Good]-=input.Count;
             mine.Yard=1;
-            NotifyShipment(owner,"Рудник расширен · мощность +50%",Cue.Build);
+            NotifyShipment(owner,"Добыча ускорена · 1 место, 2,2 с за единицу",Cue.Build);
             return true;
         }
         if(order is "toggleGate" or "expandYard" or "toggleAssembly")
@@ -112,13 +111,12 @@ public partial class Kuzua
         int index=_shipments.FindIndex(s=>s.Id==id && s.Origin>=0 && s.Owner==owner);
         if(index<0 || !point.IsFinite() || !new Rect2(Vector2.Zero,MapSize).HasPoint(point)) return true;
         var old=_shipments[index];
-        if(old.Processing && order!="recallCart") return true;
         if(old.Returning && order=="recallCart") return true;
         var next=old with { Waiting=false,Via=order=="via"?Point.From(point):null };
         if(order=="recallCart")
         {
-            next=next with { Target=old.Origin,Returning=true,Reserve=null,Price=0,Processing=false };
-            NotifyShipment(old.Partner,"Партнёр отозвал караван. Резерв снят.");
+            next=next with { Target=old.Origin,Returning=true };
+            NotifyShipment(old.Partner,"Отправитель отозвал караван.");
         }
         ReplaceCart(index,next);
         return true;

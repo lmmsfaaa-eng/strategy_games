@@ -6,7 +6,7 @@ namespace IH.Client;
 
 public partial class Kuzua
 {
-    private enum TutorialStep { Off, Select, Quarry, Build, Supply, Collect, Kiln, Charcoal, Recruit, Scout, Finished }
+    private enum TutorialStep { Off, Select, Quarry, Build, Supply, Collect, Kiln, Charcoal, Barracks, Recruit, Scout, Finished }
     private TutorialStep _lesson;
     private SavedGame? _practiceBefore;
     private bool _lessonDismissed;
@@ -84,11 +84,12 @@ public partial class Kuzua
             TutorialStep.Collect => ("Лесопилка → склад", "Другому рабочему задай маршрут от лесопилки до склада. Для следующей постройки нужно 4 доски."),
             TutorialStep.Kiln => ("Углевыжигательная печь", "Построй печь свободным рабочим. Для неё нужно 4 доски и 5 камня. Оставь действующие маршруты работать."),
             TutorialStep.Charcoal => ("Древесный уголь", "Свободному рабочему задай маршрут из леса в печь. Дождись первого древесного угля. Он нужен плавильне для выпуска стали."),
-            TutorialStep.Recruit => ("Разведчик", "Дождись 3 досок на складе и выбери «Набор отрядов → Разведчик». Он появится рядом со складом."),
-            TutorialStep.Scout => ("Разведка", "Выдели разведчика и нажми ПКМ в отмеченной области. В сетевой партии его обзор дальше, чем у рабочего."),
+            TutorialStep.Barracks => ("Казармы", "Выбери свободного строителя. Накопи 4 доски и 5 камня, затем поставь казармы через «Строительство»."),
+            TutorialStep.Recruit => ("Разведчик", "Назначь маршрут от лесопилки в казармы. Когда там будет 3 доски, выбери казармы → «Набор отрядов» → «Разведчик». Закрой окно клавишей Esc."),
+            TutorialStep.Scout => ("Разведка", "Выдели разведчика и нажми ПКМ в отмеченной области. Он открывает больше местности, чем строитель."),
             _ => ("Обучение пройдено", "Ты запустил два производства и отправил разведчика. Открой «Цепочки», чтобы посмотреть путь к стали и первой бронемашине.")
         };
-        _tutorialTitle.Text = _lesson == TutorialStep.Finished ? title : $"{(int)_lesson}/9 · {title}";
+        _tutorialTitle.Text = _lesson == TutorialStep.Finished ? title : $"{(int)_lesson}/10 · {title}";
         _tutorialDetail.Text = text;
         _tutorialFocus.Visible = TutorialTarget() != null;
         _tutorialBook.Visible = _lesson == TutorialStep.Finished;
@@ -103,7 +104,7 @@ public partial class Kuzua
         TutorialStep.Supply => _routeSource == null ? _sites.FirstOrDefault(site => site.Type == SiteType.Forest)?.Position : TrainingSite(SiteType.Workshop)?.Position,
         TutorialStep.Collect => _routeSource == null ? TrainingSite(SiteType.Workshop)?.Position : _warehouse.Position,
         TutorialStep.Charcoal => _routeSource == null ? _sites.FirstOrDefault(site => site.Type == SiteType.Forest)?.Position : TrainingSite(SiteType.Kiln)?.Position,
-        TutorialStep.Recruit => _warehouse.Position,
+        TutorialStep.Recruit => TrainingSite(SiteType.Barracks)?.Position,
         TutorialStep.Scout => ScoutDestination,
         _ => null
     };
@@ -130,7 +131,8 @@ public partial class Kuzua
             TutorialStep.Supply when TrainingSite(SiteType.Workshop)?.Stock[(int)GoodsId.Boards] > 0 => TutorialStep.Collect,
             TutorialStep.Collect when _warehouse.Stock[(int)GoodsId.Boards] >= 4 => TutorialStep.Kiln,
             TutorialStep.Kiln when TrainingSite(SiteType.Kiln) is { Ready: true } => TutorialStep.Charcoal,
-            TutorialStep.Charcoal when TrainingSite(SiteType.Kiln)?.Stock[(int)GoodsId.Charcoal] > 0 => TutorialStep.Recruit,
+            TutorialStep.Charcoal when TrainingSite(SiteType.Kiln)?.Stock[(int)GoodsId.Charcoal] > 0 => TutorialStep.Barracks,
+            TutorialStep.Barracks when TrainingSite(SiteType.Barracks) is { Ready: true } => TutorialStep.Recruit,
             TutorialStep.Recruit when _workers.Any(w => w.Owner == LocalOwner && w.Job == UnitJob.Scout) => TutorialStep.Scout,
             TutorialStep.Scout when _workers.Any(w => w.Owner == LocalOwner && w.Job == UnitJob.Scout &&
                 w.Position.DistanceSquaredTo(ScoutDestination) < 37 * 37) => TutorialStep.Finished,
@@ -164,16 +166,27 @@ public partial class Kuzua
             Build(SiteType.Kiln, new Vector2(505, 235), _workers[4]);
             Until(TutorialStep.Charcoal);
             SetRoute(_workers[5], forest, TrainingSite(SiteType.Kiln)!);
+            Until(TutorialStep.Barracks);
+            var buildSpot = Enumerable.Range(0,36)
+                .Select(i=>_warehouse.Position+Vector2.FromAngle(i*Mathf.Tau/36)*145)
+                .First(p=>PlacementIssue(p)==null && !_workers.Any(w=>Gap(p,w.Position)<25));
+            Build(SiteType.Barracks,buildSpot,_workers[1]);
             Until(TutorialStep.Recruit);
-            for (int i = 0; i < 1200 && _warehouse.Stock[(int)GoodsId.Boards] < 3; i++) Simulate(.1);
+            var camp = TrainingSite(SiteType.Barracks)!;
+            SetRoute(_workers[3],sawmill,camp);
+            for (int i=0; i<1600 && camp.Stock[(int)GoodsId.Boards]<3; i++) Simulate(.1);
+            Click(camp.Position,MouseButton.Left);
+            UpdateCommands(0);
             ChooseMenu(_enlistMenu, (int)UnitJob.Scout);
+            if (_catalog == null || camp.Recruits.Count != 1) throw new InvalidOperationException("missing queue");
+            CloseCatalog();
             Until(TutorialStep.Scout);
             var scout = _workers.Single(w => w.Job == UnitJob.Scout);
             Pick(scout);
             Click(ScoutDestination, MouseButton.Right);
             Until(TutorialStep.Finished);
             bool captured = OS.GetCmdlineUserArgs().Contains("--capture-tutorial");
-            GD.Print("Tutorial: all nine lessons passed through the command UI");
+            GD.Print("Tutorial: all ten lessons passed through the command UI");
             LeaveTutorial();
             bool restored = _warehouse.Stock[(int)GoodsId.Iron] == 7 && _workers[0].Position == originalPosition && _sites.Count == InitialSites;
             if (!restored) throw new InvalidOperationException("local game was not restored");

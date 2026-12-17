@@ -57,7 +57,7 @@ public partial class Kuzua
             _totals[i] = Ui.Lbl("0", 16, Ui.Gold, true);
             var group = Ui.H(6,icon,_totals[i]);
             var card = Ui.Card(group,5);
-            card.TooltipText = Goods[i] + " на складах и в зданиях";
+            card.TooltipText = Goods[i] + " на ваших складах";
             _resourceCards[i]=card;
             card.Hide();
             foreach (Control child in group.GetChildren()) child.MouseFilter = MouseFilterEnum.Ignore;
@@ -71,16 +71,16 @@ public partial class Kuzua
         var pointer = Mouse;
         foreach (var site in _sites)
         {
-            if (!SiteIsOnMap(site) || site is {Type:SiteType.Forest, Remaining:<=0}) continue;
+            if (!SiteIsOnMap(site) || KnownDepleted(site)) continue;
             if (site.Ready && site.Wear > 0 && LocalKnowledge(site) == SiteKnowledge.Seen)
             {
                 var bar = ScreenAt(site.Position) - new Vector2(34,42);
                 DrawRect(new Rect2(bar, new Vector2(68,7)),Paint("#342c25"));
-                DrawRect(new Rect2(bar+Vector2.One,new Vector2(66*(1f-(float)site.Wear/Strength(site.Type)),5)),Paint("#f4a55c"));
+                DrawRect(new Rect2(bar+Vector2.One,new Vector2(66*(1f-(float)site.Wear/Strength(site.Type,site.Tier)),5)),Paint("#f4a55c"));
             }
             bool hover = Gap(site.Position, pointer) < 44;
             bool target = _routing && (_routeSource == null
-                ? site.Ready && (site.Owner == LocalOwner || ExtractedGood(site.Type) >= 0)
+                ? KnownSite(site).Ready && (site.Owner == LocalOwner || ExtractedGood(site.Type) >= 0)
                 : site != _routeSource && RouteIssue(LocalOwner,_routeSource,site) == null);
             if (!target && !hover && _selectedSite != site) continue;
             var center = ScreenAt(site.Position);

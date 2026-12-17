@@ -62,14 +62,19 @@ public partial class Kuzua
             var mine=new Site(SiteType.IronMine,Wrap(_warehouse.Position+new Vector2(175,0))){Owner=0};
             var otherMine=new Site(SiteType.CoalMine,Wrap(_warehouse.Position+new Vector2(190,30))){Owner=0};
             _sites.AddRange(new[]{mine,otherMine});
-            RefillOre(OreSlotSeconds);
-            int Extract(Site source,int attempts)
+            // Approach both deposits at the same time. Each has one active face.
+            var diggers = new[] { new Worker(MineStand(mine,_workers[0],0)),
+                new Worker(MineStand(mine,_workers[0],1)), new Worker(MineStand(otherMine,_workers[0],0)) };
+            foreach (var digger in diggers)
             {
-                int count=0;
-                for(int i=0;i<attempts;i++) if(ClaimOre(source)) count++;
-                return count;
+                digger.Source = digger == diggers[2] ? otherMine : mine;
+                digger.Destination = _warehouse;
+                _workers.Add(digger);
+                TickWorker(digger,_workers.IndexOf(digger),.1);
             }
-            Check(Extract(mine,16)==2 && Extract(otherMine,16)==2,"ore limit is shared per deposit");
+            Check(mine.Miners.Count == 2 && otherMine.Miners.Count == 1 && diggers[0].Work > 0 &&
+                diggers[1].Work == 0 && diggers[2].Work > 0,"ore limit is shared per deposit");
+            double regular = GatherSeconds(mine);
             var mineCost=OreExpansion.Select(p=>_warehouse.Stock[p.Good]).ToArray();
             _warehouse.Tier=2;
             foreach(var p in OreExpansion) _warehouse.Stock[p.Good]=p.Count;
@@ -77,9 +82,13 @@ public partial class Kuzua
             InfrastructureOrder(2,"expandMine",mineId,Vector2.Zero);
             Check(mine.Yard==0,"remote nation cannot expand mine");
             InfrastructureOrder(1,"expandMine",mineId,Vector2.Zero);
-            Check(mine.Yard==1 && OreExpansion.All(p=>_warehouse.Stock[p.Good]==0),"nearby town pays for third slot");
-            RefillOre(OreSlotSeconds);
-            Check(Extract(mine,16)==3,"expanded mine remains capped");
+            Check(mine.Yard==1 && OreExpansion.All(p=>_warehouse.Stock[p.Good]==0),"nearby town pays for faster extraction");
+            for (int i=0; i<21; i++)
+                foreach (var digger in diggers.Take(2)) TickWorker(digger,_workers.IndexOf(digger),.1);
+            Check(Math.Abs(regular/GatherSeconds(mine)-1.5)<.0001 && mine.Remaining==47 &&
+                diggers[0].Amount==1 && diggers[1].Amount==0 && mine.Miners.Single()==diggers[1],
+                "expanded mine remains capped");
+            foreach (var digger in diggers) { ResetOrders(digger); _workers.Remove(digger); }
             for(int i=0;i<OreExpansion.Length;i++) _warehouse.Stock[OreExpansion[i].Good]=mineCost[i];
             _warehouse.Tier=1;
             _sites.Remove(otherMine); _sites.Remove(mine);

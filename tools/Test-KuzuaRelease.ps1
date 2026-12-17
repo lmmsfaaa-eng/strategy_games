@@ -54,6 +54,8 @@ function Test-FivePlayers([string]$Name, [string]$HostFlag, [string]$GuestFlag, 
             $log = Join-Path $logs "$Name-$i.log"
             $flag = if ($i -eq 0) { $HostFlag } else { $GuestFlag }
             $flags = @($flag)
+            if ($Name -in @('save-five','resume-five','council-five')) { $flags += '--race-check' }
+            if ($Name -eq 'council-five') { $flags += '--council-check' }
             if ($Name -eq 'market-five') { $flags += '--basket-check' }
             if ($Name -eq 'naval-five') { $flags += '--naval-check' }
             if ($Name -like 'campaign-*') { $flags += '--campaign-check' }
@@ -67,6 +69,15 @@ function Test-FivePlayers([string]$Name, [string]$HostFlag, [string]$GuestFlag, 
         }
         if ($results[0] -notmatch $Expected -or @($results | Where-Object { $_ -match 'guestStarted=True.*filteredWorld=True' }).Count -ne 4) {
             throw "Expected five participating players and the state transition for $Name."
+        }
+        if ($Name -in @('save-five','resume-five','council-five') -and
+            @($results | Where-Object { $_ -match 'Lobby races: .*=Pigfolk,Elves,Orcs,Pigfolk,Elves' }).Count -ne 5) {
+            throw "Race mismatch in $Name"
+        }
+        if ($Name -eq 'council-five' -and
+            (@($results | Where-Object { $_ -match 'private=True opened=True' }).Count -ne 5 -or
+             @($results | Where-Object { $_ -match 'opened=True paid=True' }).Count -ne 3)) {
+            throw 'Council did not confirm all private views and exactly three payments.'
         }
         if ($Name -eq 'naval-five' -and (($results -join ' ') -notmatch 'Naval seat=2, landed=True.*success=True' -or ($results -join ' ') -notmatch 'Naval seat=3, landed=False, cargo=True, success=True')) { throw 'Guest transport failed' }
         if ($Chat -and (@($results | Where-Object { $_ -match 'public=True.*correctAudience=True' }).Count -ne 5 -or
@@ -93,6 +104,9 @@ function Test-FivePlayers([string]$Name, [string]$HostFlag, [string]$GuestFlag, 
 
 try {
     Test-SingleGame 'release' @('--verify-release') "version=$([regex]::Escape($version)), menu=True"
+    foreach ($check in @('camera','mines','recruits','peoples','frames','defence','fog-memory','council','relations','neighbors','coal','skirmish')) {
+        Test-SingleGame $check @("--verify-$check") ("${check}: completed")
+    }
     Test-SingleGame 'fleet' @('--verify-fleet') 'neutral=True, reply=True, mutual=True, lost=True'
     Test-SingleGame 'landing' @('--verify-landing') 'aboard=True, landed=True, returned=True'
     Test-SingleGame 'port' @('--verify-port') 'moving=True, partial=True, returned=True'
@@ -101,6 +115,7 @@ try {
     Test-SingleGame 'tutorial' @('--verify-tutorial') 'previous local game restored'
     Test-SingleGame 'terrain' @('--verify-terrain') 'ground picking max error'
     Test-SingleGame 'frontiers' @('--verify-frontiers') 'Frontier OK restored yard and gate'
+    Test-SingleGame 'parallel-supply' @('--verify-parallel-suppliers') 'assembled=True'
     Test-SingleGame 'market' @('--verify-market') 'Market OK empty return and overflow'
     Test-SingleGame 'economy' @('--verify-economy') 'mined=True, dispatched=True, received=True, refined=True, allGoods=True'
     foreach ($map in @('Atlas','World','Valley','Tundra','Basin')) {
@@ -112,6 +127,7 @@ try {
     Test-SingleGame 'fog' @('--verify-vision') 'hidden=True, scout=True, memory=True, saved=True'
     Test-SingleGame 'audio' @('--verify-audio') 'score=True, slider=True, notice=True, mute=True, resumes=True, expires=True'
     Test-SingleGame 'labor-save' @('--verify-save') 'loaded=True, workerCargo=True, continued=True'
+    Test-FivePlayers 'council-five' '--verify-lobby-host' '--verify-lobby-guest' 'Council online seat=1 private=True opened=True paid=True'
     Test-FivePlayers 'market-five' '--verify-lobby-host' '--verify-lobby-guest' 'Exchange five: basket=True'
     Test-FivePlayers 'trade-and-battle' '--verify-lobby-host' '--verify-lobby-guest' 'delivery=True, robbery=True, escortCombat=True'
     Test-FivePlayers 'save-five' '--verify-lobby-save' '--verify-lobby-guest' 'saved four guest seats and cargo'
@@ -121,6 +137,9 @@ try {
     Test-FivePlayers 'naval-five' '--verify-lobby-host' '--verify-lobby-guest' 'Naval seat=1, landed=True, cargo=True, success=True'
     Test-FivePlayers 'chat-five' '--verify-chat-host' '--verify-chat-guest' 'correctAudience=True' -Chat
     if ($CaptureFrames) {
+        foreach ($scene in @('races','council','result','builder')) {
+            Test-SingleGame "frame-$scene" @("--capture-$scene") '' -Visible
+        }
         Test-SingleGame 'frame-map' @('--capture-map') '' -Visible
         Test-SingleGame 'frame-range' @('--capture-range') '' -Visible
         Test-SingleGame 'frame-trade' @('--capture-trade') '' -Visible
@@ -132,7 +151,7 @@ try {
         Test-SingleGame 'frame-buildings' @('--capture-buildings') '' -Visible
         Test-SingleGame 'frame-troops' @('--capture-troops') '' -Visible
         Test-SingleGame 'frame-menu' @('--capture-menu') '' -Visible
-        Test-SingleGame 'frame-tutorial' @('--verify-tutorial','--capture-tutorial') 'all nine lessons passed' -Visible
+        Test-SingleGame 'frame-tutorial' @('--verify-tutorial','--capture-tutorial') 'all ten lessons passed' -Visible
         Test-SingleGame 'frame-production' @('--verify-industrial-start','--capture-industrial-start') 'vehicle=True' -Visible
         Test-SingleGame 'frame-fog' @('--capture-vision') '' -Visible
         $frames = (New-Item -ItemType Directory -Path (Join-Path $work 'screenshots')).FullName

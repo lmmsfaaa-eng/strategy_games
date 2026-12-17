@@ -130,7 +130,7 @@ public partial class Kuzua
         {
             var dest=_sites[i];
             if (i==home || dest.Type!=SiteType.Port || LakeAt(dest.Position)!=LakeAt(port.Position)) continue;
-            if (FogActive && IsAuthority ? SiteIntel(LocalOwner,i) is not {Ready:true} :
+            if (IsAuthority ? SiteIntel(LocalOwner,i) is not {Ready:true} :
                 !dest.Ready || LocalKnowledge(dest)==SiteKnowledge.Hidden) continue;
             to.AddItem($"{PartyName(dest.Owner)} · {dest.Position.X:0}, {dest.Position.Y:0}",i);
         }

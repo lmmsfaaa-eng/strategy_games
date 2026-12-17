@@ -53,16 +53,20 @@ public partial class Kuzua
             return r.Input.All(Supply) && (s.Stock[r.Output]<Capacity || Drain());
         }
         return s.Type switch {
+            SiteType.WatchTree=>true,
+            SiteType.CaravanInn=>_workers.Any(w=>w.Owner==s.Owner && w.Health>0 && w.Amount>0 && !w.Aboard),
+            SiteType.ClanForge=>_sites.Any(f=>f.Owner==s.Owner && f.Ready &&
+                (f.Type is SiteType.Foundry or SiteType.ArmorWorks or SiteType.Toolworks) && HasInputs(f,Recipes[f.Type])),
             SiteType.Port=>s.BoatLeft>0 || s.Boats>0,
             SiteType.Farm=>_workers.Any(w=>w.Owner==s.Owner && w.Health>0),
-            SiteType.Barracks=>s.Course!=0 || s.Recruits.Count>0,
+            SiteType.Barracks=>s.UpgradeLeft>0 || s.Course!=0 || s.Recruits.Count>0,
             SiteType.Warehouse=>s.UpgradeLeft>0 || s.Recruits.Count>0 || _workers.Any(w=>w.Source==s || w.Destination==s),
             SiteType.Watchtower=>s.Reload>0,
             SiteType.Market=>_shipments.Any(c=>c.Partner==s.Owner || c.Owner==s.Owner),
             _=>false
         };
     }
-    private static bool Smoke(SiteType t)=>t is SiteType.Foundry or SiteType.Kiln or SiteType.Brickworks or SiteType.EngineWorks;
+    private static bool Smoke(SiteType t)=>t is SiteType.ClanForge or SiteType.Foundry or SiteType.Kiln or SiteType.Brickworks or SiteType.EngineWorks;
     private static bool Rotor(SiteType t)=>t is SiteType.Farm or SiteType.MachineWorks or SiteType.Workshop or SiteType.AlloyWorks;
     private void AddActivity(Site s,Node3D node)
     {
@@ -70,6 +74,11 @@ public partial class Kuzua
         var m=new MeshBuilder();
         if(Smoke(s.Type)) {
             for(int i=0;i<3;i++) m.Gem(new Vector3(.05f*i,.155f*i,0),.10f+.036f*i,Paint("#cbc7bb"),1,7);
+        } else if(s.Type==SiteType.WatchTree) {
+            m.Gem(Vector3.Zero,.092f,Paint("#f9f6b2"),1.35f,6);
+            m.Column(Vector3.Up*.102f,.061f,.032f,Paint("#cf933c"));
+        } else if(s.Type==SiteType.CaravanInn) {
+            Parcel(m,(int)GoodsId.Boards,Vector3.Zero,.86f);
         } else if(Rotor(s.Type)) {
             int blades=s.Type==SiteType.Farm?4:s.Type==SiteType.Workshop?9:7;
             for(int i=0;i<blades;i++) {
@@ -96,6 +105,9 @@ public partial class Kuzua
         float rise=(t%1.4f)*.38f,beat=.5f+.5f*Mathf.Sin(t*5);
         if(on && Rotor(s.Type)) part.Rotation=new Vector3(0,0,t*(s.Type==SiteType.Farm?1.3f:4));
         part.Position=s.Type switch {
+            SiteType.ClanForge=>new(-.31f,1.48f+rise,-.21f),
+            SiteType.CaravanInn=>new(.27f*Mathf.Sin(t*1.32f),.24f,.49f),
+            SiteType.WatchTree=>new(.66f*Mathf.Cos(t),.995f+.13f*Mathf.Sin(2*t),.66f*Mathf.Sin(t)),
             SiteType.Foundry=>new(-.43f,1.47f+rise,-.35f),
             SiteType.Kiln=>new(-.4f,.93f+rise,-.11f),
             SiteType.EngineWorks=>new(-.4f,1.36f+rise,-.30f),

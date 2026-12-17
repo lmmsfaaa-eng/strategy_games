@@ -17,18 +17,18 @@ public partial class Kuzua
             _warehouse.Stock[2]=5;
         }
         int tries=0;
-        bool sent=false;
+        bool sent=false, hidden=false;
         void Poll()
         {
             if(++tries>100){GD.PrintErr($"Basket timeout · {LocalOwner}");GetTree().Quit(1);return;}
-            if(IsAuthority && _offers.Count==1)
+            if(IsAuthority && _shipments.Any(c=>c.Owner==2 && c.Partner==1 && !c.Returning))
             {
-                Send("accept",_offers.Single().Id,0,Vector2.Zero);
-                if (_shipments.Count!=1) {GetTree().Quit(1);return;}
+                Dispatch(1,0,partner,SingleLoad(2,4));
+                if (_shipments.Count!=2) {GetTree().Quit(1);return;}
                 GetTree().CreateTimer(.55).Timeout+=()=>{
                     for(int i=0;i<1600 && _shipments.Count!=0;i++) Simulate(.1);
                     bool ok=_sites[partner].Stock[2]==4 && _sites[partner].Stock[0]==6 &&
-                        _warehouse.Stock[0]==10 && _warehouse.Stock[1]==4 && _warehouse.Stock[2]==1;
+                        _warehouse.Stock[0]==10 && _warehouse.Stock[1]==4 && _warehouse.Stock[2]==1 && Link(1,2).Trips==2;
                     GD.Print($"Exchange five: basket={ok}");
                     GetTree().CreateTimer(1.2).Timeout+=()=>GetTree().Quit(ok?0:1);
                 };
@@ -36,15 +36,18 @@ public partial class Kuzua
             }
             if(!IsAuthority)
             {
-                if(LocalOwner!=2 && (_offers.Count!=0 || _shipments.Any(s=>s.Load!=null))) {GetTree().Quit(1);return;}
-                if(LocalOwner==2 && !sent && HasMarket(2) && (_marketGoods.GetValueOrDefault(0)&4)!=0)
+                if(LocalOwner!=2 && (_links.Count!=0 || _shipments.Any(s=>s.Load!=null || s.Partner>0 || s.Amount>0))) {GetTree().Quit(1);return;}
+                bool hiddenPartner = _sites[0].Knowledge==SiteKnowledge.TradePost &&
+                    _sites[0].Position==Vector2.Zero && !_marketGoods.ContainsKey(0);
+                if(LocalOwner==2 && !sent && HasMarket(2) && hiddenPartner)
                 {
-                    int[] load=new int[Goods.Length*2];
-                    load[0]=2;load[1]=1;load[Goods.Length+2]=4;
-                    RpcId(1,nameof(ReceiveOrder),"basket",partner,0,Vector2.Zero,0,load);
+                    int[] load=new int[Goods.Length];
+                    load[0]=2;load[1]=1;
+                    RpcId(1,nameof(ReceiveOrder),"dispatch",partner,0,Vector2.Zero,0,load);
                     sent=true;
                 }
-                if((_marketGoods.GetValueOrDefault(0)&4)!=0 && (LocalOwner!=2 || _sites[partner].Stock[2]==4))
+                hidden|=hiddenPartner;
+                if((hidden && LocalOwner!=2 && tries>11) || LocalOwner==2 && sent && _sites[partner].Stock[2]==4 && Link(1,2).Trips==2)
                 {
                     GD.Print($"Exchange guest {LocalOwner} received filtered view");
                     GetTree().CreateTimer(LocalOwner==2?.35:3).Timeout+=()=>GetTree().Quit(0);

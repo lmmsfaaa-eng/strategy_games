@@ -68,7 +68,7 @@ public partial class Kuzua
         float distance=float.MaxValue;
         foreach(var (s,model) in _siteModels)
         {
-            if(s.Type!=SiteType.Forest || s.Remaining<=0 || model.Look<1 || !model.Node.Visible || !SiteIsOnMap(s)) continue;
+            if(s.Type!=SiteType.Forest || KnownDepleted(s) || model.Look<1 || !model.Node.Visible || !SiteIsOnMap(s)) continue;
             if(ScreenAt(s.Position).DistanceSquaredTo(pixel)>4*scale*scale) continue;
             for(int i=0;i<model.Look;i++)
             {

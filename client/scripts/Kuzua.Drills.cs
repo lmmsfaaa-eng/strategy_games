@@ -30,6 +30,7 @@ public partial class Kuzua
         int power = Units[attacker.Job].Damage;
         if (Infantry(attacker.Job) && (Doctrine(attacker.Owner) & 2) != 0) power += 4;
         if (attacker.Job == UnitJob.Spear && defender.Job == UnitJob.Armor) power *= 3;
+        if (attacker.Job == UnitJob.Armor && defender.Job == UnitJob.Spear) power = power * 4 / 5;
         if (Infantry(defender.Job) && (Doctrine(defender.Owner) & 1) != 0) power -= 3;
         return Math.Max(1,power);
     }
@@ -39,7 +40,7 @@ public partial class Kuzua
         if (!site.Ready || site.Type != SiteType.Barracks) return "Нужны казармы";
         if ((Doctrine(site.Owner) & (1 << id)) != 0) return "Изучено";
         if (_sites.Any(s => s.Owner == site.Owner && s.Course == id+1)) return "Уже изучается";
-        if (site.Course != 0 || site.Recruits.Count > 0) return "Казармы заняты";
+        if (site.Course != 0 || site.Recruits.Count > 0 || site.UpgradeLeft > 0) return "Казармы заняты";
         if (BaseStage(site.Owner) < 2) return "Развейте склад до города";
         foreach (var cost in Drills[id].Cost)
             if (site.Stock[cost.Good] < cost.Count) return $"Доставьте в казармы: {Goods[cost.Good]} ×{cost.Count-site.Stock[cost.Good]}";
@@ -113,7 +114,7 @@ public partial class Kuzua
         ApplyOrder(1,"order",0,index,Vector2.Zero,0,new[]{0});
         for (int i=0; i<200 && camp.Stock[boards]<8; i++) Simulate(.1);
         if (camp.Stock[boards] != 8) return false;
-        Train(1,(int)UnitJob.Archer);
+        Train(1,(int)UnitJob.Archer,index);
         camp.Stock[(int)GoodsId.Armor] = 4;
         Study(1,index,0);
         if (camp.Recruits.Count != 1 || camp.Course != 0) return false;
@@ -139,5 +140,6 @@ public partial class Kuzua
     }
 
     private static bool LegacyTrainer(UnitJob job,SiteType type) => (job,type) is
+        (UnitJob.Scout,SiteType.Warehouse) or (UnitJob.Armor,SiteType.Assembly) or
         (UnitJob.Guard,SiteType.Toolworks) or (UnitJob.Archer,SiteType.Workshop) or (UnitJob.Spear,SiteType.ArmorWorks);
 }

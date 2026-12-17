@@ -40,11 +40,32 @@ public partial class Kuzua
             Route(_warehouse, assembly);
             Until(() => assembly.Stock[recipe.Output] >= 1, "vehicle assembly");
             StopCourier();
-            SendTraining();
-            Until(() => assembly.Recruits.Count == 0, "train armor");
+            var camp = Factory(SiteType.Barracks);
+            while (camp.Tier < 3)
+            {
+                var next = CampStages[camp.Tier];
+                foreach (var input in next.Cost)
+                {
+                    int missing = input.Count - camp.Stock[input.Good];
+                    if (missing <= 0) continue;
+                    Ensure((GoodsId)input.Good,missing);
+                    Route(_warehouse,camp);
+                    Until(()=>camp.Stock[input.Good]>=input.Count,"supply barracks");
+                    StopCourier();
+                }
+                ApplyOrder(1,"advance",_sites.IndexOf(camp),0,Vector2.Zero,0,Array.Empty<int>());
+                if (camp.UpgradeLeft == 0) throw new InvalidOperationException($"Barracks upgrade failed: {UpgradeIssue(camp)}");
+                Until(()=>camp.UpgradeLeft==0,next.Name);
+            }
+            Route(assembly,camp);
+            Until(()=>camp.Stock[recipe.Output] >= 1,"supply vehicle kit");
+            StopCourier();
+            ApplyOrder(1,"train",(int)UnitJob.Armor,_sites.IndexOf(camp),Vector2.Zero,0,Array.Empty<int>());
+            Until(() => camp.Recruits.Count == 0, "train armor");
             bool vehicle = _workers.Any(w => w.Job == UnitJob.Armor && w.Owner == 1) && assembly.Stock[recipe.Output] == 0;
-            bool reached = factories.Count == Recipes.Count && products.Contains(GoodsId.Engine) && products.Contains(GoodsId.Armor);
-            GD.Print($"Industrial start {_map}: direct={direct}, factories={factories.Count}, products={products.Count + 1}, vehicle={vehicle}, simulatedSeconds={ticks * .1:0.0}");
+            int plants = factories.Keys.Count(Recipes.ContainsKey);
+            bool reached = plants == Recipes.Count && camp.Tier == 3 && products.Contains(GoodsId.Engine) && products.Contains(GoodsId.Armor);
+            GD.Print($"Industrial start {_map}: direct={direct}, factories={plants}, products={products.Count + 1}, vehicle={vehicle}, simulatedSeconds={ticks * .1:0.0}");
             if(pace!=null)
                 GD.Print($"Pace crew={crew} " + string.Join(" ",timeByTask.Select(pair=>$"{pair.Key}={pair.Value*.1:0.0}s")));
             bool passed = direct && vehicle && reached;
@@ -63,7 +84,6 @@ public partial class Kuzua
             GetTree().Quit(1);
         }
 
-        void SendTraining() => ApplyOrder(1, "train", (int)UnitJob.Armor, 0, Vector2.Zero, 0, Array.Empty<int>());
 
         void Ensure(GoodsId good, int quantity)
         {
@@ -123,13 +143,19 @@ public partial class Kuzua
                 if (_warehouse.UpgradeLeft == 0) throw new InvalidOperationException($"Upgrade failed: {UpgradeIssue(_warehouse)}");
                 Until(() => _warehouse.UpgradeLeft == 0,stage.Name);
             }
-            var points = from y in Enumerable.Range(0, 14)
-                from x in Enumerable.Range(0, 25)
-                let point = new Vector2(61 + x * 45, 108 + y * 43)
-                where PlacementIssue(point) == null
-                orderby point.DistanceSquaredTo(_warehouse.Position)
-                select point;
-            var position = points.First();
+            // Survey the ground reached by the last trip, just like the frame loop.
+            // A production chain may outgrow the starting clearing. Place new sites
+            // on the visible fringe of finished buildings before expanding further.
+            RefreshSurvey(1);
+            var points = from origin in _sites.Where(s => s.Owner == 1 && s.Ready)
+                from radius in new[] { 107, 116, 130, 145, 155 }
+                from i in Enumerable.Range(0, 32)
+                let point = Wrap(origin.Position + Vector2.FromAngle(Mathf.Tau*i/32) * radius)
+                where PlacementIssue(point, true, type) == null && PlacementIssue(point) == null
+                orderby GapSquared(point, _warehouse.Position)
+                select (Vector2?)point;
+            var position = points.FirstOrDefault()
+                ?? throw new InvalidOperationException($"No visible construction site for {type} on {_map}");
             int before = _sites.Count;
             ApplyOrder(1, "build", (int)type, 0, position, 0, Array.Empty<int>());
             if (_sites.Count != before + 1) throw new InvalidOperationException($"Could not place {type}");

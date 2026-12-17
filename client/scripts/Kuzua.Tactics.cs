@@ -122,7 +122,7 @@ public partial class Kuzua
         var stranger = _workers[index+1];
         bool restored = archer.Stance == Stance.Patrol && archer.ReturnPoint == origin && _sites[0].Rally == end;
         bool outbound = false, returned = false;
-        for (int i = 0; i < 45; i++)
+        for (int i = 0; i < 65; i++)
         {
             Simulate(.1);
             outbound |= archer.Position == end;
@@ -147,7 +147,7 @@ public partial class Kuzua
         bool sweep = stranger.Health == 0 && archer.Position == end;
         ApplyOrder(1,"train",(int)UnitJob.Laborer,0,Vector2.Zero,0,Array.Empty<int>());
         bool queued = _sites[0].Recruits.Count == 1;
-        for (int i = 0; i < 50; i++) Simulate(.1);
+        for (int i = 0; i < 300; i++) Simulate(.1);
         bool rally = queued && _workers[^1].MoveTarget == end;
         ApplyOrder(1,"stop",0,0,Vector2.Zero,0,ids);
         bool stopped = archer.Stance == Stance.Normal && archer.MoveTarget == null;

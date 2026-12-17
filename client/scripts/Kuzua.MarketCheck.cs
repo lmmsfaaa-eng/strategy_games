@@ -10,19 +10,21 @@ public partial class Kuzua
     private static bool BadMarket(SavedGame save)
     {
         bool Store(int i)=>i>=0 && i<save.Sites.Length && save.Sites[i].Type==SiteType.Warehouse;
-        bool Good(int g)=>g>=0 && g<Goods.Length;
-        if (save.Offers is { Length: >80 } || save.Offers?.Any(o=>o==null || o.Id<=0 || o.Id==int.MaxValue ||
-            !Store(o.From) || !Store(o.To) ||
-            (o.Public ? o.From!=o.To : save.Sites[o.From].Owner==save.Sites[o.To].Owner) ||
-            (o.Outgoing!=null && !ValidLoad(o.Outgoing)) || (o.Incoming!=null && !ValidLoad(o.Incoming)) || !Good(o.Give) || !Good(o.Want) || o.Count is <1 or >MaxCargo || o.Price is <1 or >MaxCargo)==true) return true;
-        foreach (var s in save.Shipments.Where(s=>s.Origin>=0))
-            if ((s.Load!=null && !ValidLoad(s.Load)) || (s.Reserve!=null && !ValidLoad(s.Reserve)) || !Store(s.Origin) || !Store(s.Target) || !Good(s.Want) || s.Price is <0 or >MaxCargo ||
-                s.Owner!=save.Sites[s.Origin].Owner || s.Home>=0 ||
-                (s.TollGood==-1 ? s.TollCount!=0 || s.Processing : !Good(s.TollGood) || s.TollCount is <1 or >Capacity) ||
+        foreach(var s in save.Shipments)
+        {
+            if(s.Origin<0)
+            {
+                if(s.Processing || s.Returning || s.Load!=null || s.Partner!=0) return true;
+                continue;
+            }
+            if(s.Home>=0 || !Store(s.Origin) || !Store(s.Target) || s.Partner is <1 or >LobbyCapacity ||
+                s.Owner!=save.Sites[s.Origin].Owner ||
+                (s.Load!=null && (!ValidLoad(s.Load) || s.Load[s.Good]!=s.Amount || s.Amount==0 && s.Load.Any(n=>n>0))) ||
                 (s.Processing && (s.Returning || s.Amount!=0 || s.Partner==s.Owner)) ||
-                (s.Returning ? s.Target!=s.Origin : s.Partner!=save.Sites[s.Target].Owner)) return true;
-        return save.Shipments.Where(s=>s.Origin>=0 && !s.Returning).GroupBy(s=>s.Target)
-            .Any(g=>Enumerable.Range(0,Goods.Length).Any(i=>g.Sum(cart=>Held(cart)[i])>save.Sites[g.Key].Stock[i]));
+                (s.Returning ? s.Target!=s.Origin : s.Partner!=save.Sites[s.Target].Owner || s.Origin==s.Target) ||
+                (s.Via!=null && !s.Via.Vector.IsFinite())) return true;
+        }
+        return false;
     }
 
     private void VerifyMarket()
@@ -48,42 +50,43 @@ public partial class Kuzua
             Check(mill.Stock[wood]==8 && kiln.Stock[coal]==8,"8 boards and 8 charcoal from 16 logs");
             _sites[0].Stock[wood]=mill.Stock[wood]; mill.Stock[wood]=0;
             _sites[b].Stock[coal]=kiln.Stock[coal]; kiln.Stock[coal]=0;
-            void Deal(string action,int quantity)
+            void Run()
             {
-                MarketOrder(1,"offer",0,b,new Vector2(wood,coal),quantity,quantity);
-                MarketOrder(2,action,_offers.Single().Id,0,Vector2.Zero,0,0);
+                for(int i=0;i<2000 && _shipments.Count>0;i++) Simulate(.1);
+                Check(_shipments.Count==0,"round trip");
             }
-            Deal("accept",4);
-            Check(FreeStock(_sites[b],coal)==4,"reserved");
-            RestoreParty(JsonSerializer.Deserialize<SavedGame>(JsonSerializer.Serialize(CaptureParty()))!);
-            Check(FreeStock(_sites[b],coal)==4,"restored");
-            void Run() { for(int i=0;i<2000 && _shipments.Count>0;i++) Simulate(.1); Check(_shipments.Count==0,"round trip"); }
+            var goods=SingleLoad(wood,4);
+            goods[0]=2;
+            Dispatch(2,0,b,goods);
+            Dispatch(1,0,0,goods);
+            Dispatch(1,0,b,SingleLoad(wood,-1));
+            Dispatch(1,0,b,SingleLoad(wood,9));
+            Dispatch(1,0,b,new int[Goods.Length*2]);
+            Dispatch(1,0,b,new int[Goods.Length]);
+            ApplyOrder(1,"listing",0,b,Vector2.Zero,0,goods);
+            ApplyOrder(2,"accept",1,0,Vector2.Zero,0,Array.Empty<int>());
+            Check(_shipments.Count==0 && _warehouse.Stock[wood]==8,"foreign, empty, overspent and obsolete orders rejected");
+            ApplyOrder(1,"dispatch",0,b,Vector2.Zero,0,goods);
+            goods[0]=20;
+            Check(_shipments.Count==1 && _warehouse.Stock[wood]==4 && _warehouse.Stock[0]==6 &&
+                _sites[b].Stock[wood]==0 && FreeStock(_sites[b],coal)==8,"only the sender pays, no remote reservation");
+            var saved=JsonSerializer.Deserialize<SavedGame>(JsonSerializer.Serialize(CaptureParty()))!;
+            Check(BadMarket(saved with {Shipments=new[]{saved.Shipments[0] with {Load=SingleLoad(0,-1)}}}),
+                "invalid cargo refused");
+            RestoreParty(saved);
             Run();
-            Check(new[]{0,b}.All(i=>_sites[i].Stock[wood]==4 && _sites[i].Stock[coal]==4),"both hold 4+4");
-            Deal("accept",4);
-            Check(FreeStock(_sites[b],coal)==0 && (StockMask(_sites[b])&(1<<coal))!=0,"fully reserved and visible");
-            ApplyOrder(2,"trade",b,0,new Vector2(coal,0),1,Array.Empty<int>());
-            Check(_shipments.Count==1,"no double spending");
+            Check(_sites[b].Stock[wood]==4 && _sites[b].Stock[0]==10 &&
+                _sites[b].Stock[coal]==8 && _warehouse.Stock[coal]==0,"mixed goods");
+            Dispatch(2,b,0,SingleLoad(coal,4));
             Run();
-            _sites[0].Stock[wood]=30;
-            _sites[b].Stock[coal]=1;
-            _sites[b].Stock[wood]=60;
-            Deal("deceive",30);
+            Check(_sites[b].Stock[coal]==4 && _warehouse.Stock[coal]==4,"separate return shipment");
+            _sites[b].Stock[wood]=YardSize(_sites[b]);
+            Dispatch(1,0,b,SingleLoad(wood,2));
             Run();
-            Check(_sites[b].Stock[wood]==90 && _sites[0].Stock[coal]==8,"empty return and overflow");
-            var basket=new int[Goods.Length*2];
-            basket[wood]=basket[0]=basket[Goods.Length+coal]=basket[Goods.Length+1]=1;
-            _sites[0].Stock[wood]=3;
-            _sites[0].Stock[1]=0;
-            _sites[b].Stock[1]=3;
-            int logs=_sites[b].Stock[0];
-            ApplyOrder(1,"basket",0,b,Vector2.Zero,0,basket);
-            ApplyOrder(2,"accept",_offers.Single().Id,0,Vector2.Zero,0,Array.Empty<int>());
-            Check(_shipments.Count==1 && FreeStock(_sites[b],1)==2,"one basket");
-            Run();
-            Check(_sites[b].Stock[0]==logs+1 && _sites[0].Stock[coal]==9 && _sites[0].Stock[1]==1,"mixed goods");
+            Check(_sites[b].Stock[wood]==YardSize(_sites[b])+2 && _warehouse.Stock[coal]==4,"empty return and overflow");
+            _sites[b].Stock[wood]=0;
             _sites[b].Stock[coal]=2;
-            Deal("accept",1);
+            Dispatch(1,0,b,SingleLoad(wood,1));
             for(int i=0;i<14;i++) Simulate(.1);
             var cart=_shipments.Single();
             int node=CellOf(PositionOf(cart)), goal=CellOf(Access(_sites[b].Position));
@@ -94,14 +97,15 @@ public partial class Kuzua
             InfrastructureOrder(2,"recallCart",cart.Id,Vector2.Zero);
             Check(!_shipments.Single().Returning,"owner only");
             InfrastructureOrder(1,"recallCart",cart.Id,Vector2.Zero);
-            Check(FreeStock(_sites[b],coal)==2,"released on recall");
+            Check(FreeStock(_sites[b],coal)==2,"untouched on recall");
             Run();
             Check(_sites[0].Stock[wood]==2,"cargo brought home");
             TradeWindow();
+            Check(GetChildren().OfType<AcceptDialog>().Any(d=>d.Visible),"dispatch panel visible");
             foreach (var dialog in GetChildren().OfType<AcceptDialog>())
             {
                 var fields=dialog.FindChildren("*","LineEdit",true,false).OfType<LineEdit>().ToArray();
-                Check(fields.Length>=4 && fields.All(e=>e.Text=="0"),"all trade inputs zero");
+                Check(fields.Length==_warehouse.Stock.Count(q=>q>0) && fields.All(e=>e.Text=="0"),"all trade inputs zero");
                 var field=fields.First(e=>e.Editable);
                 var style=(StyleBoxFlat)field.GetParent().GetParent<PanelContainer>().GetThemeStylebox("panel");
                 field.Text="1";
@@ -114,26 +118,17 @@ public partial class Kuzua
             int bricks=(int)GoodsId.Bricks;
             _sites.RemoveAll(s=>s.Type==SiteType.Gate && s.Owner==1);
             _sites[b].Stock[bricks]=Stages[1].Cost.Single().Count;
-            var gift=new int[Goods.Length*2];
+            var gift=new int[Goods.Length];
             gift[bricks]=_sites[b].Stock[bricks];
-            ApplyOrder(2,"basket",b,0,Vector2.Zero,0,gift);
+            ApplyOrder(2,"dispatch",b,0,Vector2.Zero,0,gift);
             Run();
             Check(!_sites.Any(s=>s.Owner==1 && s.Type==SiteType.Brickworks) &&
                 _warehouse.Stock[bricks]==gift[bricks] && UpgradeIssue(_warehouse)==null,"imported bricks unlock town");
             int fuel=(int)GoodsId.Fuel;
             _sites[b].Stock[fuel]=0;
             _warehouse.Stock[wood]=2;
-            var advance=new int[Goods.Length*2];
-            advance[wood]=2;
-            advance[Goods.Length+fuel]=1;
-            ApplyOrder(1,"basket",0,b,Vector2.Zero,0,advance);
-            int advanceId=_offers.Single().Id;
-            ApplyOrder(2,"accept",advanceId,0,Vector2.Zero,0,Array.Empty<int>());
-            Check(_offers.Count==1 && _shipments.Count==0,"advance order waits for inventory");
-            _sites[b].Stock[fuel]=1;
-            ApplyOrder(2,"accept",advanceId,0,Vector2.Zero,0,Array.Empty<int>());
-            Run();
-            Check(_warehouse.Stock[fuel]==1 && _offers.Count==0,"advance order delivered after production");
+            Dispatch(2,b,0,SingleLoad(fuel,1));
+            Check(_shipments.Count==0,"cannot send unmade goods");
             // The partner can export a capital component while it is still a city.
             var supplier=_sites[b];
             supplier.Tier=2;
@@ -150,11 +145,9 @@ public partial class Kuzua
             for(int i=0;i<2200 && supplier.Stock[fuel]==0;i++) Simulate(.1);
             Check(BaseStage(supplier.Owner)==2 && RequiredStage(factory.Type)==2 && supplier.Stock[fuel]==1,
                 $"city partner supplies a late component, depot={supplier.Stock[fuel]}, plant={factory.Stock[fuel]}, worker={carrier.Status}");
-            _warehouse.Stock[wood]=2;
-            ApplyOrder(1,"basket",0,b,Vector2.Zero,0,advance);
-            ApplyOrder(2,"accept",_offers.Single().Id,0,Vector2.Zero,0,Array.Empty<int>());
+            Dispatch(2,b,0,SingleLoad(fuel,1));
             Run();
-            Check(_warehouse.Stock[fuel]==2,"city production and physical delivery");
+            Check(_warehouse.Stock[fuel]==1,"city production and physical delivery");
             var depotPoint=Enumerable.Range(0,32)
                 .Select(i=>Wrap(_warehouse.Position+Vector2.FromAngle(i*Mathf.Tau/32)*175))
                 .First(point=>PlacementIssue(point,true,SiteType.Warehouse)==null);
@@ -162,52 +155,22 @@ public partial class Kuzua
             _sites.Add(localDepot);
             int depotId=_sites.IndexOf(localDepot);
             _warehouse.Stock[wood]=2;
-            var freight=new int[Goods.Length*2];
+            var freight=new int[Goods.Length];
             freight[wood]=2;
             freight[fuel]=1;
-            ApplyOrder(1,"basket",0,depotId,Vector2.Zero,0,freight);
+            ApplyOrder(1,"dispatch",0,depotId,Vector2.Zero,0,freight);
             Check(_warehouse.Stock[wood]==0 && localDepot.Stock[wood]==0 && _shipments.Count==1,
                 "freight leaves inventory and travels physically");
             var snapshot=JsonSerializer.Deserialize<SavedGame>(JsonSerializer.Serialize(CaptureParty()))!;
             Check(!BadMarket(snapshot),"domestic convoy is accepted by save validation");
             RestoreParty(snapshot);
             Run();
-            Check(_sites[depotId].Stock[wood]==2 && _sites[depotId].Stock[fuel]==1 && _warehouse.Stock[fuel]==1,
+            Check(_sites[depotId].Stock[wood]==2 && _sites[depotId].Stock[fuel]==1 && _warehouse.Stock[fuel]==0,
                 "domestic freight restores and delivers both goods exactly once");
-            _warehouse.Stock[wood]=2;
-            _sites[b].Stock[coal]=1;
-            var listing=new int[Goods.Length*2];
-            listing[wood]=2;
-            listing[Goods.Length+coal]=1;
-            ApplyOrder(1,"listing",0,0,Vector2.Zero,0,listing);
-            var publicId=_offers.Single().Id;
-            Check(!BadMarket(CaptureParty()),"public listing saves");
-            ApplyOrder(2,"accept",publicId,b,Vector2.Zero,0,Array.Empty<int>());
-            ApplyOrder(2,"accept",publicId,b,Vector2.Zero,0,Array.Empty<int>());
-            Check(_offers.Count==0 && _shipments.Count==1,"listing can be bought only once");
-            Run();
-
-            var toll=new int[Goods.Length*2];
-            toll[fuel]=1;
-            toll[Goods.Length+(int)GoodsId.Coal]=3;
-            _warehouse.Stock[(int)GoodsId.Coal]=3;
-            _sites[b].Stock[fuel]=0;
-            _sites[b].Stock[(int)GoodsId.Coal]=0;
-            ApplyOrder(2,"toll",b,b,Vector2.Zero,0,toll);
-            ApplyOrder(1,"accept",_offers.Single().Id,0,Vector2.Zero,0,Array.Empty<int>());
-            for(int i=0;i<2400 && !_shipments.Single().Processing;i++) Simulate(.1);
-            Check(_shipments.Single().Processing && _sites[b].Stock[(int)GoodsId.Coal]==3,
-                "toll deposits physical raw materials before returning output");
-            Check(!BadMarket(CaptureParty()),"waiting processing cart saves");
-            var processor=_sites.First(s=>s.Owner==2 && s.Type==SiteType.Fuelworks);
-            int carrierId=_workers.FindIndex(w=>w.Owner==2);
-            int loaderId=_workers.FindIndex(carrierId+1,w=>w.Owner==2);
-            ApplyOrder(2,"order",b,_sites.IndexOf(processor),Vector2.Zero,0,new[]{loaderId});
-            ApplyOrder(2,"order",_sites.IndexOf(processor),b,Vector2.Zero,0,new[]{carrierId});
-            Run();
-            Check(_warehouse.Stock[fuel]==2 && _sites[b].Stock[fuel]==0 &&
-                _sites[b].Stock[(int)GoodsId.Coal]+processor.Stock[(int)GoodsId.Coal]==1,
-                "toll consumes recipe and delivers finished product");
+            var legacy=new Shipment(1,b,0,0,0,0,Id:24,Origin:0,Partner:2,Processing:true);
+            var v1=CaptureParty() with {Shipments=new[]{legacy}};
+            RestoreParty(v1);
+            Check(_shipments.Single() is {Returning:true,Processing:false,Amount:0,Target:0},"legacy waiting cart returns empty");
             GetTree().CreateTimer(.15).Timeout+=()=>GetTree().Quit(0);
         }
         catch(Exception e) { GD.PushError(e.ToString()); GetTree().Quit(1); }

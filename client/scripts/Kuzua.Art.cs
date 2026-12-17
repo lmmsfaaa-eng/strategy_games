@@ -98,6 +98,63 @@ public partial class Kuzua
         mesh.Box(new Vector3(0,.074f,0), new Vector3(1.66f,.12f,1.46f), stone.Lightened(.12f));
         switch (site.Type)
         {
+            case SiteType.ClanForge:
+                // A flared stack, bronze bands and ivory tusks frame the hearth.
+                var copper = Paint("#ba7548");
+                var charcoal = Paint("#48484a");
+                mesh.Column(new(-.31f,.13f,-.21f),.46f,.62f,charcoal,8,.35f);
+                mesh.Column(new(-.31f,.75f,-.21f),.35f,.66f,brick.Darkened(.25f),8,.205f);
+                foreach (float h in new[] { .66f, .78f, 1.36f })
+                    mesh.Column(new(-.31f,h,-.21f),h>1?.265f:.393f,.09f,copper,8);
+                mesh.Column(new(-.31f,1.45f,-.21f),.18f,.015f,Paint("#3b3335"),8);
+                mesh.Box(new(-.31f,.325f,.18f),new(.42f,.38f,.08f),charcoal.Darkened(.44f));
+                mesh.Box(new(-.31f,.25f,.24f),new(.32f,.2f,.12f),Paint("#ef8240"));
+                foreach (float x in new[]{-.63f,.015f})
+                    mesh.Pyramid(new(x,.15f,.26f),.12f,.58f,6,Paint("#ede3c4"));
+                Hall(new(.43f,0,-.27f),.51f,.72f,.58f,wood,team,.31f);
+                mesh.Column(new(.37f,.133f,.38f),.22f,.25f,wood,8);
+                mesh.Box(new(.37f,.43f,.38f),new(.41f,.145f,.21f),steel);
+                for(int i=0;i<3;i++) mesh.Box(new(.28f+.1f*i,.52f,.38f),new(.082f,.065f,.19f),copper);
+                break;
+            case SiteType.CaravanInn:
+                Hall(new(0,0,-.27f),1.24f,.65f,.79f,pale,Paint("#b76447"),.4f,true);
+                mesh.Box(new(0,.8f,.05f),new(1.31f,.08f,.09f),wood);
+                for(int stripe=-3;stripe<=3;stripe++)
+                {
+                    Color fabric = stripe%2==0 ? Paint("#ffdd95") : team;
+                    mesh.Box(new(stripe*.20f,.645f,.30f),new(.199f,.08f,.59f),fabric);
+                    mesh.Box(new(stripe*.20f,.57f,.58f),new(.199f,.14f,.06f),fabric);
+                }
+                foreach(float x in new[]{-.62f,.62f})
+                {
+                    mesh.Column(new(x,.13f,.52f),.045f,.55f,wood);
+                    mesh.Column(new(x*.76f,.13f,.36f),.135f,.23f,Paint("#99673e"),8);
+                    mesh.Column(new(x*.76f,.30f,.36f),.143f,.04f,steel,8);
+                    mesh.Gem(new(x*.76f,.37f,.36f),.114f,light,.57f,7);
+                }
+                mesh.Column(new(0,.94f,.07f),.088f,.35f,team,8);
+                mesh.Pyramid(new(0,1.29f,.07f),.156f,.2f,8,light);
+                break;
+            case SiteType.WatchTree:
+                var bark = Paint("#72503d");
+                mesh.Column(new(0,.13f,0),.48f,.23f,bark,8,.22f);
+                mesh.Column(new(0,.23f,0),.23f,1.44f,bark,8,.14f);
+                for(int i=0;i<7;i++)
+                {
+                    float angle = Mathf.Tau*i/7;
+                    var dir = new Vector3(Mathf.Sin(angle),0,Mathf.Cos(angle));
+                    mesh.Gem(dir*.39f+Vector3.Up*.19f,.245f,Paint("#689151"),.57f);
+                    mesh.Gem(dir*.42f+Vector3.Up*(1.38f+i%2*.13f),.43f,
+                        Paint(i%2==0?"#45805b":"#72a961"),1.04f,7);
+                    mesh.Column(dir*.485f+Vector3.Up*.745f,.034f,.21f,pale);
+                }
+                mesh.Gem(new(0,1.79f,0),.57f,Paint("#96bd68"),1.04f,8);
+                mesh.Column(new(0,.68f,0),.58f,.125f,team,10);
+                mesh.Column(new(0,.795f,0),.6f,.034f,light,10);
+                mesh.Column(new(0,.98f,0),.55f,.054f,pale,10);
+                for(int i=0;i<9;i++)
+                    mesh.Box(new(-.31f+.053f*i,.21f+i*.056f,.49f),new(.22f,.04f,.12f),pale);
+                break;
             case SiteType.Port:
                 Hall(new Vector3(-.26f,0,-.16f),.82f,.79f,.55f,pale,team,.32f,true);
                 for(int i=0;i<7;i++)
@@ -109,14 +166,31 @@ public partial class Kuzua
                 Crate(-.34f,.42f,.19f);
                 break;
             case SiteType.Watchtower:
-                mesh.Column(new Vector3(0,.12f,0),.47f,1.05f,stone,8);
+                mesh.Column(new Vector3(0,.12f,0),.47f,1.05f,site.Tier == 1 ? wood : site.Tier == 2 ? brick : stone,8);
+                for(int i=1; i<site.Tier; i++)
+                    mesh.Column(new Vector3(0,.21f+i*.31f,0),.495f,.07f,light,8);
+                if (site.Tier == 3)
+                    for (int i=0;i<8;i++)
+                        mesh.Box(new Vector3(.5f*Mathf.Sin(i*Mathf.Pi/4),1.05f,.5f*Mathf.Cos(i*Mathf.Pi/4)),
+                            new Vector3(.15f,.3f,.15f),stone.Lightened(.2f));
                 Hall(new Vector3(0,.96f,0),.82f,.82f,.53f,wood,team,.43f,false,false);
                 for (int i=-1;i<=1;i++)
                     mesh.Box(new Vector3(i*.21f,1.33f,.42f),new Vector3(.09f,.22f,.03f),light);
                 mesh.Box(new Vector3(0,.47f,.46f),new Vector3(.25f,.65f,.05f),wood);
                 break;
             case SiteType.Barracks:
-                Hall(new Vector3(0,0,-.27f),1.33f,.55f,.68f,stone,team,.3f,true);
+                var masonry = site.Tier switch { 2 => brick, 3 => stone.Lightened(.21f), _ => wood };
+                Hall(new Vector3(0,0,-.27f),1.33f,.55f,.68f,masonry,team,.3f,true);
+                if (site.Tier > 1)
+                {
+                    for (int wing = 0; wing < site.Tier - 1; wing++)
+                    {
+                        float flank = wing == 0 ? -.60f : .60f;
+                        mesh.Column(new Vector3(flank,.15f,-.4f),.215f,1.02f,masonry,8);
+                        mesh.Column(new Vector3(flank,1.1f,-.4f),.25f,.09f,light,8);
+                        mesh.Pyramid(new Vector3(flank,1.18f,-.4f),.28f,.32f,8,team);
+                    }
+                }
                 for (int sign = -1; sign <= 1; sign += 2)
                 {
                     float x = .55f * sign;

@@ -229,12 +229,7 @@ public partial class Kuzua
     private void UpdateScene(double dt)
     {
         _worldView.Size = new Vector2I(Math.Max(1,(int)Size.X), Math.Max(1,(int)Size.Y));
-        if (_catalog == null && GetViewport().GuiGetFocusOwner() is not LineEdit)
-        {
-            var direction = new Vector2((Input.IsKeyPressed(Key.D) ? 1 : 0) - (Input.IsKeyPressed(Key.A) ? 1 : 0),
-                (Input.IsKeyPressed(Key.S) ? 1 : 0) - (Input.IsKeyPressed(Key.W) ? 1 : 0));
-            _focus = Wrap(_focus + direction.Normalized().Rotated(-_orbit) * (float)dt * 420);
-        }
+        ReadCamera(dt);
 
         var target = Ground(_focus);
         _camera.Position = target + new Vector3(2.2f, 16, 12).Rotated(Vector3.Up,_orbit);
@@ -242,25 +237,27 @@ public partial class Kuzua
         _camera.Size = Mathf.Min(_zoom, ZoomLimit);
         for (int index = 0; index < _sites.Count; index++)
         {
-            var site = _sites[index];
-            var visibility = LocalKnowledge(site);
-            _siteModels.TryGetValue(site, out var prior);
+            var actual = _sites[index];
+            var visibility = LocalKnowledge(actual);
+            var site = visibility == SiteKnowledge.Remembered ? KnownSite(actual) : actual;
+            _siteModels.TryGetValue(actual, out var prior);
             if (visibility is SiteKnowledge.Hidden or SiteKnowledge.TradePost || site.Type==SiteType.Forest && GapSquared(site.Position,_focus)>Mathf.Pow(_camera.Size*65+145,2))
             {
                 prior.Node?.Hide();
                 continue;
             }
-            MapSite? remembered = IsAuthority && visibility == SiteKnowledge.Remembered ? SiteIntel(LocalOwner, index) : null;
-            bool complete = remembered?.Ready ?? site.Ready;
-            int remaining = remembered?.Remaining ?? site.Remaining;
+            bool complete = site.Ready;
+            int remaining = site.Remaining;
             bool ore = OreMine(site.Type);
-            int look = site.Type == SiteType.Forest ? Math.Min(20, (remaining + 5) / 6) : complete ? site.Tier : (remembered?.Wear ?? site.Wear) > 0 ? -1 : 0;
+            int look = site.Type == SiteType.Forest ? Math.Min(20, (remaining + 5) / 6) : complete ? site.Tier : site.Wear > 0 ? -1 : 0;
             if (site.Type == SiteType.Quarry || ore)
             {
                 look = Math.Clamp((remaining + 15) / 16, 0, 15);
                 if (ore && look > 0) look = 1 + look / 3;
             }
-            if(site.Type==SiteType.Warehouse && complete) look=site.Stock.Aggregate(31*site.Tier+site.Yard,(hash,v)=>unchecked(hash*37+v));
+            if (site.Type==SiteType.Warehouse && complete)
+                look = site.Owner == LocalOwner ? site.Stock.Aggregate(31*site.Tier+site.Yard,(hash,v)=>unchecked(hash*37+v))
+                    : 31*site.Tier+site.Yard;
             if(site.Type==SiteType.Gate && complete && site.Open) look=5;
             if (prior.Node != null && prior.Look == look)
             {
@@ -321,7 +318,7 @@ public partial class Kuzua
                 }
                 if (span>.73f) node.AddChild(new MeshInstance3D { Mesh=pier.Commit() });
             }
-            _siteModels[site] = (node, look);
+            _siteModels[actual] = (node, look);
             if(complete && ExtractedGood(site.Type)<0) AddActivity(site,node);
         }
         foreach (var worker in _workers)

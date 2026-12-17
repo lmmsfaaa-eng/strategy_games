@@ -241,9 +241,9 @@ public partial class Kuzua
         for(int i=0;i<48;i++)
         {
             var point=Wrap(lake.Center+Vector2.FromAngle(i*Mathf.Tau/48)*lake.Radius);
-            if (LandingPoint(_embark,point,out var beach)) DrawCircle(ScreenAt(beach),3,Paint("#b8f2bd"));
+            if (LandingPoint(_embark,point,out var beach) && Explored(beach)) DrawCircle(ScreenAt(beach),3,Paint("#b8f2bd"));
         }
-        if(LandingPoint(_embark,Mouse,out var goal))
+        if(LandingPoint(_embark,Mouse,out var goal) && Explored(goal))
         {
             var end=ScreenAt(goal);
             DrawDashedLine(ScreenAt(Berth(_embark)),end,Paint("#ffdf9c"),2,8);

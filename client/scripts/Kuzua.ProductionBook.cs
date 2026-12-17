@@ -36,27 +36,39 @@ public partial class Kuzua
             var type = (SiteType)selector.GetSelectedId();
             title.Text = NameOf(type);
             construction.Text = $"Стройматериалы · {Amounts(ConstructionMaterials(type))}";
+            if (IsLandmark(type))
+            {
+                recipeLine.Text = $"{PeopleOf(LocalOwner).Name} · одно здание на державу. Нужна лесопилка.";
+                uses.Text = PeopleOf(LocalOwner).Effect;
+                return;
+            }
             if (type == SiteType.Port)
             {
                 recipeLine.Text = "На берегу после лесопилки · 6 досок → баржа за 15 с.";
                 uses.Text = "Склад ↔ верфь переносит выбранный товар. Цех → верфь доставляет продукцию цеха. Отправьте рейс к своей или чужой верфи того же озера.";
                 return;
             }
+            if (type == SiteType.Market)
+            {
+                recipeLine.Text="Постройте рынок у обеих держав. Отправьте груз со склада. Об ответе договоритесь голосом или в чате.";
+                uses.Text=$"Каждые {Charter.MinBasket} ед. взаимных поставок разных товаров дают +{Charter.RouteStep}% к скорости, до +{Charter.RouteStep*Charter.RouteMax}%. Возврат того же товара вычитается.";
+                return;
+            }
             if (type == SiteType.Watchtower)
             {
                 recipeLine.Text = "Нужны казармы · защита базы и торговых путей.";
-                uses.Text = "Реагирует на приказы осады, прямого нападения и грабежа в радиусе 155. Мирных путников пропускает.";
+                uses.Text = "Реагирует на осаду, нападения и ограбления. Радиус 170, 190 или 215 в зависимости от уровня склада. Мирных путников пропускает.";
                 return;
             }
             if (type == SiteType.Barracks)
             {
-                recipeLine.Text = "После лесопилки · нанимает лучников, стражей и копейщиков.";
-                uses.Text = "Подвозите доски, сталь, инструменты и броню. После развития склада до города выберите казармы для улучшения всей пехоты. Во время учений нанимайте в других казармах.";
+                recipeLine.Text = "Сначала лесопилка. Эти казармы можно улучшать дважды.";
+                uses.Text = "Привезите доски для разведчиков и лучников. Улучшайте казармы после развития склада. Каждые казармы обучают до пяти отрядов по очереди.";
                 return;
             }
             if (type == SiteType.Farm)
             {
-                recipeLine.Text = "Каждая готовая ферма даёт 6 мест для найма.";
+                recipeLine.Text = $"Каждая готовая ферма даёт {FarmSlots(LocalOwner)} мест для найма.";
                 uses.Text = "Рабочие и армия используют общий запас мест.";
                 return;
             }
@@ -66,10 +78,15 @@ public partial class Kuzua
                 uses.Text = "Отсюда рабочие снабжают цеха, стройки и набор юнитов.";
                 return;
             }
-            recipeLine.Text = $"{Amounts(recipe.Input)} → {Goods[recipe.Output]} ×1   /   {recipe.Seconds:0.#} сек.";
+            recipeLine.Text = $"{Amounts(recipe.Input)} → {Goods[recipe.Output]} ×1   /   {recipe.Seconds/ShopSpeed(LocalOwner,type):0.##} сек.";
+            if(CoalFiring.TryGetValue(type,out var fuel))
+                recipeLine.Text+=$"\nКаменный уголь вместо древесного · {fuel.Seconds/ShopSpeed(LocalOwner,type):0.##} с. Приоритет со следующей партии.";
+            if(type==SiteType.AlloyWorks)
+                recipeLine.Text+="\nИз плавильни напрямую · 1 сталь + 1 никелевая руда за 26 с.";
             var downstream = Recipes.Where(pair => pair.Value.Input.Any(input => input.Good == recipe.Output))
-                .Select(pair => NameOf(pair.Key)).Concat(Units.Values.Where(unit => unit.Cost.Any(cost => cost.Good == recipe.Output))
-                    .Select(unit => $"набор: {unit.Name.ToLowerInvariant()}")).ToArray();
+                .Select(pair => NameOf(pair.Key)).Concat(Units.Where(pair => pair.Value.Cost.Any(cost => cost.Good == recipe.Output) &&
+                    _sites.Any(s=>s.Owner == LocalOwner && Unlocked(s,pair.Key)))
+                    .Select(pair => $"набор: {pair.Value.Name.ToLowerInvariant()}")).ToArray();
             uses.Text = downstream.Length == 0 ? "Можно хранить на складе и отправлять караваном."
                 : "Куда отправить · " + string.Join(", ", downstream);
         }

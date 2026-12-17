@@ -19,7 +19,8 @@ public partial class Kuzua
     private ColorRect _lobbyPanel = null!;
     private Control _lobbySetup = null!, _lobbyRoom = null!;
     private LineEdit _lobbyName = null!, _lobbyAddress = null!;
-    private OptionButton _lobbyMap = null!;
+    private OptionButton _lobbyMap = null!, _lobbyRace = null!;
+    private Label _lobbyRaceMessage = null!;
     private Button _lobbyReady = null!, _lobbyStart = null!;
     private Label _lobbyStatus = null!, _lobbyHeading = null!;
     private Label[] _lobbySeats = null!;
@@ -27,7 +28,8 @@ public partial class Kuzua
     private int _lobbyCount;
     private string[] _partyNames = Array.Empty<string>();
 
-    private string PartyName(long owner) => owner >= 1 && owner <= _partyNames.Length &&
+    private string PartyName(long owner) => _neighbors!=null && owner is >=1 and <=5
+        ? NeighborNames[owner-1] : owner >= 1 && owner <= _partyNames.Length &&
         !string.IsNullOrEmpty(_partyNames[(int)owner - 1]) ? _partyNames[(int)owner - 1] : $"Игрок {owner}";
 
     private void SetupLobby()
@@ -62,13 +64,22 @@ public partial class Kuzua
                     _lobbyMembers[seat] = _lobbyMembers[seat] with { Ready = false };
             PublishLobby();
         };
+        _lobbyRace = new OptionButton {SizeFlagsHorizontal = SizeFlags.ExpandFill};
+        for (int id=0;id<Peoples.Length;id++) _lobbyRace.AddItem(Peoples[id].Name,id);
+        _lobbyRace.ItemSelected += idx => RequestLobbyRace((Race)_lobbyRace.GetItemId((int)idx));
+        _lobbyRaceMessage = Ui.Wrap("",455,14,Paint("#bedfcf"));
         _lobbyHeading = Ui.Lbl("", 17, Ui.Gold, true);
         _lobbySeats = Enumerable.Range(0, LobbyCapacity).Select(_ => Ui.Lbl("", 16)).ToArray();
         var seats = Ui.V(5);
-        foreach (var seat in _lobbySeats) seats.AddChild(seat);
+        foreach (var seat in _lobbySeats)
+        {
+            seat.TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis;
+            seats.AddChild(seat);
+        }
         _lobbyReady = Ui.Btn("Готов", ChangeLocalReady, variation: "Primary");
         _lobbyStart = Ui.Btn("Начать матч", StartLobbyMatch, variation: "Primary");
-        _lobbyRoom = Ui.V(12, _lobbyHeading, Ui.H(10, Ui.Lbl("Карта", 15), _lobbyMap), Ui.Card(seats, 12),
+        _lobbyRoom = Ui.V(10, _lobbyHeading, Ui.H(10, Ui.Lbl("Карта", 15), _lobbyMap),
+            Ui.H(10,Ui.Lbl("Ваша раса",15),_lobbyRace),_lobbyRaceMessage,Ui.Card(seats, 12),
             Ui.H(8, _lobbyReady, _lobbyStart));
         _lobbyStatus = Ui.Wrap("", 430, 14);
         var content = Ui.V(14, title, _lobbySetup, _lobbyRoom, _lobbyStatus, Ui.Btn("Назад", () =>
@@ -77,7 +88,7 @@ public partial class Kuzua
             _lobbyPanel.Hide();
             OpenFrontMenu();
         }));
-        content.CustomMinimumSize = new Vector2(450, 0);
+        content.CustomMinimumSize = new Vector2(504, 0);
         center.AddChild(Ui.Card(content, 24));
         if (OS.GetCmdlineUserArgs().Contains("--capture-lobby"))
         {
@@ -133,6 +144,7 @@ public partial class Kuzua
             _lobbyStatus.Text = _network.Text;
             return false;
         }
+        _neighbors=null;
         if (host) _lobbyMembers[1] = new LobbyMember(_playerName, true);
         _lesson = TutorialStep.Off;
         OpenLobby(host ? "" : "Подключение к хосту…");
@@ -161,6 +173,7 @@ public partial class Kuzua
         _lobbyMembers.Remove(seat);
         if (_lobbyWaiting && !_lobbyResuming)
         {
+            if (seat is >=2 and <=LobbyCapacity) _races[seat-1] = Race.Orcs;
             var key = _seatOwners.FirstOrDefault(pair => pair.Value == seat).Key;
             if (key != null) _seatOwners.Remove(key);
         }
@@ -187,6 +200,29 @@ public partial class Kuzua
     [Rpc(MultiplayerApi.RpcMode.Authority, TransferMode = MultiplayerPeer.TransferModeEnum.Reliable)]
     private void ReceiveLobbyRejection(string message) => Leave(message);
 
+    private void RequestLobbyRace(Race race)
+    {
+        if (!_managedParty || !_lobbyWaiting || _lobbyResuming || !Enum.IsDefined(race)) return;
+        if (IsAuthority) CommitRace(1,race);
+        else if (_clientSeat >= 2 && !_lobbyRace.Disabled) RpcId(1,nameof(SetLobbyRace),(int)race);
+    }
+
+    [Rpc(MultiplayerApi.RpcMode.AnyPeer,TransferMode = MultiplayerPeer.TransferModeEnum.Reliable)]
+    private void SetLobbyRace(int id)
+    {
+        if (!Multiplayer.IsServer() || !_connectedSeats.TryGetValue(Multiplayer.GetRemoteSenderId(),out long seat)) return;
+        CommitRace(seat,(Race)id);
+    }
+
+    private void CommitRace(long seat,Race race)
+    {
+        if (!IsAuthority || !_managedParty || !_lobbyWaiting || _lobbyResuming ||
+            seat is <1 or >LobbyCapacity || !Enum.IsDefined(race) ||
+            !_lobbyMembers.TryGetValue(seat,out var member) || seat!=1 && member.Ready) return;
+        _races[seat-1] = race;
+        PublishLobby();
+    }
+
     private void ChangeLocalReady()
     {
         if (!_lobbyWaiting || IsAuthority || _clientSeat < 2) return;
@@ -211,8 +247,11 @@ public partial class Kuzua
     {
         if (!CanStartLobby) return;
         if (!_lobbyResuming)
+        {
             foreach (long seat in _lobbyMembers.Keys.Order().Where(seat => seat > 1))
                 AddBase(seat);
+            BalanceOpening();
+        }
         FinishLobby();
         PublishLobby();
     }
@@ -220,6 +259,7 @@ public partial class Kuzua
     private void FinishLobby()
     {
         _lobbyWaiting = false;
+        if (IsAuthority) StartCouncil();
         _lobbyPanel.Hide();
         _simulationClock = 0;
         StartPlaying(true);
@@ -242,14 +282,17 @@ public partial class Kuzua
         ShowLobbyRoster(_map, names, ready, count, expected, _lobbyResuming);
         foreach (var pair in _connectedSeats)
             if (PeerCanReceive(pair.Key))
-                RpcId(pair.Key, nameof(ReceiveLobby), (int)_map, names, ready, count, expected, pair.Value, _lobbyWaiting, _lobbyResuming);
+                RpcId(pair.Key, nameof(ReceiveLobby), (int)_map, names, ready, count, expected, pair.Value, _lobbyWaiting, _lobbyResuming,
+                    Array.ConvertAll(_races, race=>(int)race));
     }
 
     [Rpc(MultiplayerApi.RpcMode.Authority, TransferMode = MultiplayerPeer.TransferModeEnum.Reliable)]
-    private void ReceiveLobby(int map, string[] names, int ready, int count, int expected, long seat, bool waiting, bool resumed)
+    private void ReceiveLobby(int map, string[] names, int ready, int count, int expected, long seat, bool waiting, bool resumed, int[] races)
     {
-        if (IsAuthority || !_managedParty) return;
+        if (IsAuthority || !_managedParty || races.Length!=LobbyCapacity || races.Any(i=>!Enum.IsDefined((Race)i))) return;
         _clientSeat = seat;
+        _races = Array.ConvertAll(races,id=>(Race)id);
+        _lobbyResuming = resumed;
         ShowLobbyRoster((MapKind)map, names, ready, count, expected, resumed);
         if (!waiting && _lobbyWaiting) FinishLobby();
         else if (waiting)
@@ -267,13 +310,21 @@ public partial class Kuzua
         _lobbyCount = count;
         _lobbyMap.Select((int)map);
         _lobbyMap.Disabled = true;
+        _lobbyRace.Select((int)RaceOf(LocalOwner));
+        _lobbyRace.Disabled = resumed || !IsAuthority && (ready & (1 << ((int)LocalOwner - 1))) != 0;
+        _lobbyRace.TooltipText = resumed ? "В продолжении партии расы сохранены" :
+            _lobbyRace.Disabled ? "Чтобы сменить расу, снимите готовность" : "Сменить расу до начала матча";
+        var people = PeopleOf(LocalOwner);
+        _lobbyRaceMessage.Text = $"{people.Passive}\n{people.BuildingName} · {people.Effect}";
         _lobbyHeading.Text = $"{(resumed ? "Продолжение партии" : "Новое лобби")} · {count}/{LobbyCapacity}";
         for (int i = 0; i < _lobbySeats.Length; i++)
         {
             string name = names[i];
             string self = i + 1 == LocalOwner ? " (вы)" : "";
             string state = i == 0 ? "Хост" : (ready & (1 << i)) != 0 ? "Готов" : "Ожидание";
-            _lobbySeats[i].Text = name.Length == 0 ? $"{i + 1}  ·  Свободно" : $"{i + 1}  ·  {name}{self}   /   {state}";
+            _lobbySeats[i].Text = name.Length == 0 ? $"{i + 1}  ·  Свободно"
+                : $"{i + 1}  ·  {PeopleOf(i+1).Name}  ·  {state}  ·  {name}{self}";
+            _lobbySeats[i].TooltipText = _lobbySeats[i].Text;
         }
         _lobbyReady.Visible = !IsAuthority;
         _lobbyReady.Text = LocalOwner >= 2 && (ready & (1 << ((int)LocalOwner - 1))) != 0 ? "Снять готовность" : "Готов";
@@ -297,7 +348,11 @@ public partial class Kuzua
     private void StartLobbyVerification()
     {
         var args = OS.GetCmdlineUserArgs();
+        bool council=args.Contains("--council-check");
         bool exchange=args.Contains("--basket-check");
+        bool checkRace=args.Contains("--race-check");
+        static Race Desired(long seat) => (Race)(seat%3);
+        bool RosterMatches() => !checkRace || Enumerable.Range(1,5).All(s=>RaceOf(s)==Desired(s));
         bool resume = args.Contains("--verify-lobby-resume");
         bool save = args.Contains("--verify-lobby-save");
         bool naval = args.Contains("--naval-check");
@@ -327,6 +382,7 @@ public partial class Kuzua
             if (!resume)
             {
                 ChooseMap(MapKind.Atlas);
+                if(checkRace) RequestLobbyRace(Desired(1));
                 PublishLobby();
             }
         }
@@ -341,7 +397,8 @@ public partial class Kuzua
             }
             completed = true;
             GD.Print("Lobby: four guest views confirmed");
-            if(exchange) VerifyBasketNetwork();
+            if(council) VerifyCouncilNetwork();
+            else if(exchange) VerifyBasketNetwork();
             else if (naval) NavalCheck();
             else if (journal) VerifyNetworkJournal();
             else if (resume || save) VerifyNetworkSave();
@@ -354,24 +411,31 @@ public partial class Kuzua
             {
                 StartLobbyMatch();
                 bool started = !_lobbyWaiting && !_lobbyPanel.Visible && _map == MapKind.Atlas &&
-                    _sites.Count(s => s.Type == SiteType.Warehouse) == 5;
+                    _sites.Count(s => s.Type == SiteType.Warehouse) == 5 && RosterMatches();
+                if(checkRace) GD.Print($"Lobby races: host={string.Join(",",_races.Take(5))}, resumed={resume}");
                 GD.Print($"Lobby: hostStarted={started}, players={_lobbyCount}, map={_map}");
                 if (!started) GetTree().Quit(1);
                 else WaitForViews();
                 return;
             }
             if (guest && _clientSeat > 1 && _lobbyWaiting && !_lobbyReady.Text.StartsWith("Снять", StringComparison.Ordinal))
-                RpcId(1, nameof(SetLobbyReady), true);
+            {
+                if (checkRace && !_lobbyResuming && RaceOf(_clientSeat)!=Desired(_clientSeat))
+                    RequestLobbyRace(Desired(_clientSeat));
+                else RpcId(1, nameof(SetLobbyReady), true);
+            }
             if (guest && !_lobbyWaiting && _map == MapKind.Atlas && _sites.Count(s => s.Type == SiteType.Warehouse) == 5)
             {
                 bool blinded = _fogPixels is { } fog && fog.Contains((byte)0) && fog.Contains((byte)255) &&
                     _workers.Any(worker => worker is { Owner: 0, Position: { X: 0, Y: 0 } }) &&
                     _sites.Any(site => site.Knowledge == SiteKnowledge.Hidden);
-                bool started = !_lobbyPanel.Visible && _lobbyCount == 5 && _initialNetworkView && blinded;
+                bool started = !_lobbyPanel.Visible && _lobbyCount == 5 && _initialNetworkView && blinded && RosterMatches();
+                if(checkRace) GD.Print($"Lobby races: guest={string.Join(",",_races.Take(5))}, resumed={_lobbyResuming}");
                 GD.Print($"Lobby: guestStarted={started}, seat={_clientSeat}, map={_map}, filteredWorld={blinded}");
                 completed = started;
                 if (started) RpcId(1, nameof(ConfirmVerificationView));
-                if(started && exchange) VerifyBasketNetwork();
+                if(started && council) VerifyCouncilNetwork();
+                else if(started && exchange) VerifyBasketNetwork();
                 else if (started && naval) NavalCheck();
                 else if (started && journal) VerifyNetworkJournal();
                 else GetTree().CreateTimer(4).Timeout += () => GetTree().Quit(started ? 0 : 1);

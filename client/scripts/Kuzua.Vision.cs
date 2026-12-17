@@ -15,6 +15,8 @@ public partial class Kuzua
         public readonly byte[] Area = new byte[FogWidth * FogHeight];
         public readonly Dictionary<int, MapSite> Sites = new();
         public readonly HashSet<Site> VisibleSites = new();
+        public readonly Dictionary<Site,Site> LastSeen = new();
+        public readonly Dictionary<Site,MapSite> Memory = new();
     }
 
     private readonly Dictionary<long, Survey> _surveys = new();
@@ -24,8 +26,7 @@ public partial class Kuzua
     private ImageTexture? _minimapFog;
     private byte[]? _fogPixels;
     private double _fogClock;
-    private bool _fogPreview;
-    private bool FogActive => (_peer != null && !_lobbyWaiting) || _fogPreview;
+    private bool AwaitingWorld => !IsAuthority && !_initialNetworkView;
 
     private Survey SurveyFor(long owner)
     {
@@ -37,21 +38,30 @@ public partial class Kuzua
     {
         var survey = SurveyFor(owner);
         survey.VisibleSites.Clear();
+        survey.Memory.Clear();
         for (int i = 0; i < survey.Area.Length; i++)
             if (survey.Area[i] == 255) survey.Area[i] = 128;
-        foreach (var source in _sites.Where(s => s.Owner == owner && s.Ready)) Reveal(source.Position, 160);
-        foreach (var ship in _shipments.Where(s=>s.Owner==owner && s.Patrol)) Reveal(PositionOf(ship),165);
-        foreach (var cart in _shipments.Where(s=>s.Origin>=0 && (s.Owner==owner || s.Partner==owner))) Reveal(PositionOf(cart),125);
+        foreach (var source in _sites.Where(s => s.Owner == owner && s.Ready)) Reveal(source.Position, SiteVision(source));
+        foreach (var cart in _shipments)
+        {
+            int radius = CargoVision(cart,owner);
+            if (radius > 0) Reveal(PositionOf(cart),radius);
+        }
         foreach (var scout in _workers.Where(w => w.Owner == owner && w.Health > 0 && !w.Aboard))
-            Reveal(scout.Position, scout.Job == UnitJob.Scout ? 290 : 125);
+            Reveal(scout.Position, UnitVision(scout));
         for (int i = 0; i < _sites.Count; i++)
         {
             var site = _sites[i];
             if (site.Owner == owner || Observes(owner, site.Position))
             {
                 survey.VisibleSites.Add(site);
-                survey.Sites[i] = RecordSite(site, SiteKnowledge.Remembered, Array.Empty<int>());
+                if (site.Owner != owner)
+                {
+                    survey.Sites[i] = RecordSite(site, SiteKnowledge.Remembered, Array.Empty<int>());
+                    survey.LastSeen.Remove(site);
+                }
             }
+            else if (survey.Sites.TryGetValue(i,out var remembered)) survey.Memory[site] = remembered;
         }
 
         void Reveal(Vector2 center, int radius)
@@ -67,11 +77,13 @@ public partial class Kuzua
         }
     }
 
-    private bool IsTradePost(Site site) => site.Owner > 0 && site.Type == SiteType.Warehouse && site.Ready &&
+    private bool IsTradePost(Site site) => site.Owner > 0 && site.Type == SiteType.Warehouse &&
         (site.Position == MapPosition(new Vector2(520, 360)) || Starts.Any(start => site.Position == MapPosition(start)));
 
     private MapSite RecordSite(Site site, SiteKnowledge detail, int[] stock) => new(
-        (int)site.Type, site.Position.X, site.Position.Y, site.Ready, site.Owner, stock, site.Remaining, detail, Wear:site.Wear,Yard:site.Yard,Open:site.Open,Active:Working(site));
+        (int)site.Type, site.Position.X, site.Position.Y, site.Ready, site.Owner, stock, site.Remaining, detail, Tier:site.Tier, Wear:site.Wear,Yard:site.Yard,Open:site.Open,
+        Active:detail==SiteKnowledge.Seen && Working(site), Miners:detail==SiteKnowledge.Seen ? site.Miners.Count : 0,
+        GoodsMask:site.Type==SiteType.Warehouse ? StockMask(site) : 0);
 
     private MapSite? SiteIntel(long owner, int index)
     {
@@ -79,16 +91,19 @@ public partial class Kuzua
         if (site.Owner == owner) return RecordSite(site, SiteKnowledge.Seen, site.Stock) with { Rally = site.Rally is { } goal ? Point.From(goal) : null, Recruits = site.Recruits.ToArray(), TrainingTime = site.TrainingTime, Tier = site.Tier, UpgradeLeft = site.UpgradeLeft, Course = site.Course, Studies = site.Studies, StudyLeft = site.StudyLeft, Filter=site.Filter, Boats=site.Boats, BoatLeft=site.BoatLeft };
         if (Observes(owner, site.Position)) return RecordSite(site, SiteKnowledge.Seen, Array.Empty<int>());
         if (SurveyFor(owner).Sites.TryGetValue(index, out var remembered)) return remembered;
-        return IsTradePost(site) ? RecordSite(site, SiteKnowledge.TradePost, Array.Empty<int>()) : null;
+        // A partner can be addressed by seat without disclosing home coordinates,
+        // upgrades, warehouse contents or whether the building still stands.
+        return IsTradePost(site) ? new MapSite((int)SiteType.Warehouse,0,0,true,site.Owner,Array.Empty<int>(),0,
+            SiteKnowledge.TradePost) : null;
     }
 
     private SiteKnowledge LocalKnowledge(Site site)
     {
-        if (!FogActive) return SiteKnowledge.Seen;
+        if (AwaitingWorld) return SiteKnowledge.Hidden;
         if (!IsAuthority) return site.Knowledge;
         var survey = SurveyFor(LocalOwner);
         if (site.Owner == LocalOwner || survey.VisibleSites.Contains(site)) return SiteKnowledge.Seen;
-        return survey.Sites.ContainsKey(_sites.IndexOf(site)) ? SiteKnowledge.Remembered
+        return survey.Memory.ContainsKey(site) ? SiteKnowledge.Remembered
             : IsTradePost(site) ? SiteKnowledge.TradePost : SiteKnowledge.Hidden;
     }
 
@@ -96,7 +111,7 @@ public partial class Kuzua
 
     private bool VisibleGround(Vector2 point)
     {
-        if (!FogActive) return true;
+        if (AwaitingWorld) return false;
         if (IsAuthority) return Observes(LocalOwner, point);
         int x = Mathf.Clamp((int)(point.X / FogCell), 0, FogWidth - 1);
         int y = Mathf.Clamp((int)(point.Y / FogCell), 0, FogHeight - 1);
@@ -105,8 +120,9 @@ public partial class Kuzua
 
     private void DrawMiniMapFog(Rect2 frame)
     {
-        if (FogActive && _minimapFog != null && _fogPixels != null)
+        if (_minimapFog != null && _fogPixels != null && !AwaitingWorld)
             DrawTextureRect(_minimapFog, frame, false);
+        else DrawRect(frame,Paint("#0c1919"));
     }
 
     private void SetupFogOverlay()
@@ -116,20 +132,25 @@ public partial class Kuzua
             Code = """
                 shader_type canvas_item;
                 uniform sampler2D survey : filter_linear, repeat_enable;
-                uniform bool active = false;
+                uniform bool chart_ready = false;
                 uniform vec2 origin;
                 uniform vec2 horizontal;
                 uniform vec2 vertical;
                 void fragment() {
                     vec4 base = texture(TEXTURE, UV);
-                    if (active) {
+                    vec3 ink = vec3(0.04, 0.085, 0.093);
+                    if (chart_ready) {
                         vec2 location = origin + horizontal * UV.x + vertical * UV.y;
                         float chart = texture(survey, fract(location)).r;
-                        float shade = mix(0.76, 0.35, smoothstep(0.0, 0.5, chart));
-                        shade *= 1.0 - smoothstep(0.55, 1.0, chart);
-                        base.rgb = mix(base.rgb, vec3(0.085, 0.15, 0.15), shade);
+                        float known = smoothstep(0.32, 0.52, chart);
+                        float live = smoothstep(0.53, 0.98, chart);
+                        float grey = dot(base.rgb, vec3(0.299, 0.587, 0.114));
+                        vec3 memory = mix(vec3(grey), base.rgb, 0.62)*0.49 + ink*0.45;
+                        base.rgb = mix(ink, mix(memory, base.rgb, live), known);
+                    } else {
+                        base.rgb = ink;
                     }
-                    COLOR = base;
+                    COLOR = vec4(base.rgb, 1.0);
                 }
                 """
         };
@@ -159,27 +180,63 @@ public partial class Kuzua
         {
             mask[i * 4] = 12;
             mask[i * 4 + 1] = mask[i * 4 + 2] = 25;
-            mask[i * 4 + 3] = data[i] switch { 255 => 0, 128 => 96, _ => 194 };
+            mask[i * 4 + 3] = data[i] switch { 255 => 0, 128 => 139, _ => 255 };
         }
         using var mini = Image.CreateFromData(FogWidth, FogHeight, false, Image.Format.Rgba8, mask);
         if (_minimapFog == null) _minimapFog = ImageTexture.CreateFromImage(mini);
         else _minimapFog.Update(mini);
     }
 
-    private void UpdateFog(double dt)
+    private Site KnownSite(Site site)
     {
-        _fogMaterial.SetShaderParameter("active", FogActive && _fogPixels != null);
-        if (!FogActive) return;
-        if (IsAuthority && (_fogClock += dt) >= .10)
+        if (!IsAuthority || LocalKnowledge(site) != SiteKnowledge.Remembered) return site;
+        var survey = SurveyFor(LocalOwner);
+        if (survey.LastSeen.TryGetValue(site,out var last)) return last;
+        var data = survey.Memory[site];
+        return survey.LastSeen[site] = new Site((SiteType)data.Type,new Vector2(data.X,data.Y),data.Ready)
         {
-            _fogClock = 0;
-            RefreshSurvey(LocalOwner);
-            ShowSurvey(SurveyFor(LocalOwner).Area);
-        }
-        var topLeft = GroundAt(Vector2.Zero) / MapSize;
-        _fogMaterial.SetShaderParameter("origin", topLeft);
-        _fogMaterial.SetShaderParameter("horizontal", GroundAt(new Vector2(Size.X, 0)) / MapSize - topLeft);
-        _fogMaterial.SetShaderParameter("vertical", GroundAt(new Vector2(0, Size.Y)) / MapSize - topLeft);
+            Owner=data.Owner, Remaining=data.Remaining, Tier=data.Tier, Wear=data.Wear,
+            Yard=data.Yard, Open=data.Open, Knowledge=SiteKnowledge.Remembered
+        };
+    }
+
+    private static string LastSeenText(Site site) => "Последняя разведка · " +
+        (ExtractedGood(site.Type) >= 0 ? $"осталось {site.Remaining}" :
+            !site.Ready ? site.Wear > 0 ? "руины" : "стройка" :
+            site.Type == SiteType.Gate ? site.Open ? "ворота открыты" : "ворота закрыты" :
+            $"прочность {Strength(site.Type,site.Tier)-site.Wear}/{Strength(site.Type,site.Tier)}");
+
+    private bool KnownDepleted(Site s) => ExtractedGood(s.Type)>=0 && KnownSite(s).Remaining<=0;
+
+    private bool Explored(Vector2 point)
+    {
+        point=Wrap(point);
+        int x=Math.Clamp((int)(point.X/FogCell),0,FogWidth-1);
+        int y=Math.Clamp((int)(point.Y/FogCell),0,FogHeight-1);
+        return !AwaitingWorld && _fogPixels?[y*FogWidth+x]>0;
+    }
+
+    private void UpdateSight(double dt)
+    {
+        if (!IsAuthority || _lobbyWaiting) return;
+        _fogClock += dt;
+        if (_fogPixels != null && _fogClock < .1) return;
+        _fogClock = 0;
+        RefreshSurvey(LocalOwner);
+        ShowSurvey(SurveyFor(LocalOwner).Area);
+    }
+
+    private void UpdateFog()
+    {
+        _fogMaterial.SetShaderParameter("chart_ready", !AwaitingWorld && _fogPixels != null);
+        // Project on the map plane, not on terrain at each corner. An individual
+        // mountaintop must not stretch the whole mask while rotating the camera.
+        var topLeft = _camera.ProjectRayOrigin(Vector2.Zero);
+        var ray = _camera.ProjectRayNormal(Vector2.Zero);
+        topLeft -= ray*(topLeft.Y/ray.Y);
+        _fogMaterial.SetShaderParameter("origin",new Vector2(topLeft.X,topLeft.Z)*50/MapSize);
+        _fogMaterial.SetShaderParameter("horizontal",ProjectDrag(new Vector2(Size.X,0))/MapSize);
+        _fogMaterial.SetShaderParameter("vertical",ProjectDrag(new Vector2(0,Size.Y))/MapSize);
     }
 
     private void ResetVisibility()

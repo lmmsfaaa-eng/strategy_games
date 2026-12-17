@@ -6,9 +6,9 @@ namespace IH.Client;
 
 public partial class Kuzua
 {
-    private static int Strength(SiteType type) => type switch
+    private static int Strength(SiteType type, int tier=1) => type switch
     {
-        SiteType.Warehouse => 520, SiteType.Farm => 160, SiteType.Watchtower => 310,
+        SiteType.Warehouse => 520, SiteType.Farm => 160, SiteType.Watchtower => TowerAt(tier).Health,
         SiteType.Barracks => 360, _ => 260
     };
 
@@ -42,8 +42,11 @@ public partial class Kuzua
         if (site.Wear == 0) NotifyShipment(site.Owner,"Под атакой · " + NameOf(site.Type),Cue.Raid);
         BattleCue(unit.Owner);
         site.Wear += unit.Job == UnitJob.Armor ? spec.Damage * 2 : spec.Damage;
-        if (site.Wear < Strength(site.Type)) return;
-        site.Wear = Strength(site.Type);
+        if (site.Wear < Strength(site.Type,site.Tier)) return;
+        // Ruins always rebuild from the base tier. Their stored wear has to
+        // match that tier as well, particularly for an upgraded tower.
+        site.Wear = Strength(site.Type,1);
+        ReleaseContribution(site);
         site.Ready = false;
         site.Progress = site.UpgradeLeft = site.StudyLeft = site.TrainingTime = site.Reload = 0;
         site.BoatLeft = site.Boats = 0;
@@ -72,7 +75,7 @@ public partial class Kuzua
         bool Reach(Site goal)
         {
             if (Gap(worker.Position,goal.Position) <= Math.Max(31,Footprint(goal)+12)) return true;
-            worker.Position = Travel(worker.Position,goal.Position,112*(float)dt,worker.Owner);
+            worker.Position = Travel(worker.Position,goal.Position,Units[worker.Job].Speed*(float)dt,worker.Owner);
             return false;
         }
         if (worker.Amount == 0)
@@ -137,24 +140,5 @@ public partial class Kuzua
         bool defended = _workers[id].Health == 0 && _warehouse.Ready;
         GD.Print($"Siege: hit={hit}, repair={fixedUp}, ruins={ruins}, rebuilt={rebuilt}, neutral={neutral}, defended={defended}");
         GetTree().Quit(hit && fixedUp && ruins && rebuilt && neutral && defended ? 0 : 1);
-    }
-
-    private void Defend(Site tower,double dt)
-    {
-        tower.Reload = Math.Max(0,tower.Reload-dt);
-        if (tower.Reload > 0) return;
-        var intruder = _workers.Where(w => w.Health > 0 && w.Owner != tower.Owner && Gap(w.Position,tower.Position) <= 155 &&
-            (w.Structure?.Owner == tower.Owner || w.Enemy?.Owner == tower.Owner ||
-             _raidTargets.Any(r => r.Worker == w && r.Target.Owner == tower.Owner)))
-            .MinBy(w => GapSquared(w.Position,tower.Position));
-        if (intruder == null) return;
-        tower.Reload = 1;
-        intruder.Health = Math.Max(0,intruder.Health-22);
-        BattleCue(tower.Owner);
-        if (intruder.Health == 0)
-        {
-            intruder.Amount = 0;
-            _raidTargets.RemoveAll(r => r.Worker == intruder);
-        }
     }
 }

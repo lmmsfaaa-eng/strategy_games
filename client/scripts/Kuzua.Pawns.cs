@@ -30,32 +30,45 @@ public partial class Kuzua
     {
         "Строит" => PawnAction.Build,
         "Добывает" or "Загружает" => PawnAction.Work,
-        "Атакует" => PawnAction.Strike,
+        "Атакует" or "Отбивается" => PawnAction.Strike,
         _ when worker.Job==UnitJob.Laborer && worker.Amount==0 && worker.MoveTarget==null &&
             worker.Destination==null && worker.Enemy==null && worker.Escort==null && !worker.Aboard &&
             worker.Status!="Перехватывает караван" => PawnAction.Smoke,
         _ => PawnAction.Rest
     };
 
-    private PawnView SpawnPawn(Worker worker)
+    private PawnView SpawnPawn(Worker worker, Race? previewRace = null)
     {
         var root = new Node3D { Position = Ground(worker.Position) };
         _land.AddChild(root);
+        var race = previewRace ?? RaceOf(worker.Owner);
+        var tint = FactionTint(worker.Owner);
         int id = Rules.UnitIndex(Units[worker.Job].Model);
         if (worker.Job != UnitJob.Laborer && id >= 0)
         {
             var unit = Model(Models.Unit(Rules.Units[id], (int)(worker.Owner - 1), FactionTint(worker.Owner), platform: false), root);
             unit.Scale = Vector3.One * (worker.Job == UnitJob.Armor ? .89f : .78f);
+            if (worker.Job != UnitJob.Armor)
+            {
+                var detail = new MeshBuilder();
+                bool scout = worker.Job == UnitJob.Scout;
+                FolkHead(detail,race,worker.Job,tint,new(0,scout?.555f:.61f,.013f),scout?1.1f:1.23f);
+                Model(detail.Commit(),unit);
+            }
             return new PawnView(root, unit, null, null, null, null, worker.Position, worker.Health);
         }
 
         var body = new MeshBuilder { ContactShade = .06f };
-        var tint = FactionTint(worker.Owner);
         body.Box(new Vector3(0,.238f,0), new Vector3(.165f,.202f,.127f), tint);
         body.Box(new Vector3(0,.146f,0), new Vector3(.171f,.034f,.134f), Paint("#564131"));
-        body.Gem(new Vector3(0,.373f,.008f), .085f, Paint("#d6ad7d"));
-        body.Column(new Vector3(0,.405f,0), .118f,.025f, Paint("#ceb27a"));
-        body.Column(new Vector3(0,.425f,0), .082f,.029f, Paint("#d9bb79"), 6, .063f);
+        body.Box(new(0,.148f,.069f), new(.049f,.027f,.012f), Paint("#e6b25a"));
+        body.Box(new(0,.295f,.071f), new(.17f,.037f,.032f), tint.Lightened(.34f));
+        foreach (float side in new[]{-1f,1f})
+        {
+            body.Box(new(.097f*side,.275f,0),new(.05f,.08f,.115f),tint.Darkened(.14f));
+            body.Box(new(.096f*side,.228f,.024f),new(.046f,.065f,.065f),Skin(race));
+        }
+        FolkHead(body,race,worker.Job,tint,new(0,.38f,.006f),.87f);
         var actor = Model(body.Commit(), root);
 
         var leg = new MeshBuilder();
@@ -78,7 +91,7 @@ public partial class Kuzua
         load.Position = new Vector3(0,.24f,.108f);
         var hand=new MeshBuilder();
         hand.Box(new Vector3(0,-.039f,0),new Vector3(.046f,.105f,.054f),tint.Darkened(.12f));
-        hand.Box(new Vector3(-.011f,-.09f,.029f),new Vector3(.042f,.046f,.043f),Paint("#d6ad7d"));
+        hand.Box(new Vector3(-.011f,-.09f,.029f),new Vector3(.042f,.046f,.043f),Skin(race));
         hand.Box(new Vector3(-.033f,-.088f,.069f),new Vector3(.028f,.025f,.086f),Paint("#755643"));
         hand.Column(new Vector3(-.033f,-.087f,.109f),.026f,.041f,Paint("#81533b"),7);
         var pipe=Model(hand.Commit(),root);
@@ -144,7 +157,18 @@ public partial class Kuzua
         if (action != view.Action) view.ActionTime = 0;
         view.Action = action;
         view.ActionTime += dt;
-        bool working = !moving && action is PawnAction.Work or PawnAction.Build;
+        bool working = !moving && (action is PawnAction.Work or PawnAction.Build ||
+            action == PawnAction.Strike && worker.Job == UnitJob.Laborer);
+        if (working && action == PawnAction.Strike && worker.Enemy is { } enemy)
+        {
+            var toward = Near(worker.Position, enemy.Position) - worker.Position;
+            view.Root.Rotation = new Vector3(0,Mathf.Atan2(toward.X,toward.Y),0);
+        }
+        else if (working && worker.Source is { } mine && IsMine(mine.Type))
+        {
+            var toward = Near(worker.Position, mine.Position) - worker.Position;
+            view.Root.Rotation = new Vector3(0, Mathf.Atan2(toward.X, toward.Y), 0);
+        }
         float hammer = working ? Mathf.Sin(view.ActionTime * (action == PawnAction.Build ? 17 : 11)) : 0;
         float stride = worker.Job == UnitJob.Armor ? 0 : swing;
         view.Body.Position = Vector3.Up * Mathf.Abs(stride) * .029f;
@@ -206,6 +230,14 @@ public partial class Kuzua
                 DrawCircle(pixel,7,Paint("#152722"));
                 DrawCircle(pixel,5,selected?Ui.Gold:Paint("#87e6bd"));
                 DrawArc(pixel,9,0,Mathf.Tau,20,Colors.White,1);
+            }
+            if (worker.Owner==LocalOwner && worker.Source is { } mine && IsMine(mine.Type) && worker.Work>0 &&
+                view.Action==PawnAction.Work)
+            {
+                var anchor = _camera.UnprojectPosition(point+Vector3.Up*.69f);
+                var back = new Rect2(anchor-new Vector2(14,2),new Vector2(28,4));
+                DrawRect(back.Grow(1.5f),Paint("#172421"));
+                DrawRect(new Rect2(back.Position,new Vector2(28*Mathf.Clamp((float)(worker.Work/GatherSeconds(mine)),0,1),4)),Ui.Gold);
             }
             if (!selected && view.Hit <= 0) continue;
             int max = Units[worker.Job].Health;

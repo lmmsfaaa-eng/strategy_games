@@ -27,7 +27,7 @@ public partial class Kuzua
         var menu = Ui.V(12);
         menu.CustomMinimumSize = new Vector2(365, 0);
         menu.AddChild(Ui.Lbl("KUZUA", 48, Ui.Gold, true));
-        menu.AddChild(Ui.Btn("Локальная игра", () => { LeaveTutorial(); StartPlaying(false); }, size: 18, variation: "Primary"));
+        LocalMenu(menu);
         menu.AddChild(Ui.Btn("Обучение", BeginTutorial, size: 17));
         menu.AddChild(Ui.Btn("Сетевая игра", () => { LeaveTutorial(); if (_peer != null && !_lobbyWaiting) StartPlaying(true); else OpenLobby(); }, size: 17));
         menu.AddChild(Ui.Btn("Настройки", OpenSettings, size: 17));
@@ -44,6 +44,7 @@ public partial class Kuzua
 
     private void OpenFrontMenu()
     {
+        RefreshLocalMenu();
         _frontMenu?.Show();
         _hud.Hide();
         _commandPanel.Hide();
@@ -69,7 +70,7 @@ public partial class Kuzua
             config.Save("user://video.cfg");
         };
         dialog.AddChild(Ui.V(10, fullscreen, AudioSlider("Музыка", true), AudioSlider("Эффекты", false), Ui.Wrap(
-            "WASD — камера · колесо — зум\nЛКМ или рамка — выделение · ПКМ — приказ\nCtrl+1…9 — сохранить группу · 1…9 — выбрать", 330, 14)));
+            "Край экрана, WASD или зажатое колесо — камера\nQ/E — поворот · колесо — масштаб\nЛКМ или рамка — выделение · ПКМ — приказ\nCtrl+1…9 — сохранить группу · 1…9 — выбрать", 330, 14)));
         dialog.Confirmed += dialog.QueueFree;
         dialog.Canceled += dialog.QueueFree;
         AddChild(dialog);
@@ -101,15 +102,15 @@ public partial class Kuzua
         DrawRect(frame.Grow(4), new Color("#172c29"));
         if (_minimapTerrain != null) DrawTextureRect(_minimapTerrain, frame, false);
         else DrawRect(frame, new Color("#617953"));
-        DrawMiniMapFog(frame);
         Vector2 Project(Vector2 p) => frame.Position + Wrap(p) / MapSize * frame.Size;
         foreach (var site in _sites)
-            if (site.Type==SiteType.Forest && SiteIsOnMap(site) && site.Remaining>0)
+            if (site.Type==SiteType.Forest && SiteIsOnMap(site) && !KnownDepleted(site))
                 DrawCircle(Project(site.Position),1.9f,new Color("#265744bb"));
-            else if (site.Type!=SiteType.Forest && SiteIsOnMap(site))
+            else if (site.Type!=SiteType.Forest && SiteIsOnMap(site) && !KnownDepleted(site))
                 DrawCircle(Project(site.Position), site.Type == SiteType.Warehouse ? 3 : 1.8f,
                     ExtractedGood(site.Type) >= 0 ? new Color("#d7bd83")
                     : site.Owner == LocalOwner ? new Color("#bce8d9") : new Color("#e19b80"));
+        DrawMiniMapFog(frame);
         foreach (var worker in _workers.Where(VisibleToLocal))
             DrawCircle(Project(worker.Position), 1.5f, worker.Owner == LocalOwner ? new Color("#bce8d9") : new Color("#e19b80"));
         var center = Project(_focus);
@@ -133,18 +134,22 @@ public partial class Kuzua
         if (_mapPicker.Selected != (int)_map) _mapPicker.Select((int)_map);
         _mapPicker.Disabled = _peer != null || _practiceBefore != null;
         long owner=LocalOwner;
-        var inventory=_sites.Where(s=>s.Owner==owner && s.Ready).ToArray();
-        var stores=inventory.Where(s=>s.Type==SiteType.Warehouse).ToArray();
+        var stores=_sites.Where(s=>s.Owner==owner && s.Ready && s.Type==SiteType.Warehouse).ToArray();
         var cost=_placing is { } type ? ConstructionMaterials(type) : Array.Empty<CargoNeed>();
         for (int i = 0; i < Goods.Length; i++)
         {
-            int amount = inventory.Sum(s => s.Stock[i]);
+            int amount = stores.Sum(s => s.Stock[i]);
             _totals[i].Text = amount.ToString();
-            bool lacking = cost.Any(c => c.Good == i && c.Count > stores.Sum(s => s.Stock[i]));
-            _resourceCards[i].Visible=amount>0 || i<= (int)GoodsId.Boards || lacking;
+            int available=amount==0 ? 0:stores.Sum(s=>FreeStock(s,i));
+            bool lacking = cost.Any(c => c.Good == i && c.Count > available);
+            if(amount>0) _resourceCards[i].TooltipText=$"{Goods[i]} · на складах {amount}" +
+                (amount==available?"":$"\nСвободно {available} · в резерве {amount-available}");
+            _resourceCards[i].Visible = amount > 0;
             _totals[i].Modulate = lacking ? new Color("#ff886a") : Colors.White;
         }
         _population.Text = $"Люди  {Occupied(LocalOwner)}/{CapacityFor(LocalOwner)}";
+        var nation = PeopleOf(LocalOwner);
+        _population.TooltipText = $"{nation.Name} · {nation.Passive}\nЖители и очередь найма · ферма даёт {FarmSlots(LocalOwner)} мест\n{nation.BuildingName} · {nation.Effect}";
         UpdateTutorial();
     }
 

@@ -25,8 +25,26 @@ public partial class Kuzua
     private static readonly Recipe TemporaryAssembly = Make(GoodsId.VehicleKit,95,
         Need(GoodsId.MachineParts,3),Need(GoodsId.Alloy,2),Need(GoodsId.Armor,2),Need(GoodsId.Fuel,2));
 
-    private static Recipe ActiveRecipe(Site site,Recipe normal) =>
-        site.Type==SiteType.Assembly && site.Filter==(int)GoodsId.MachineParts ? TemporaryAssembly : normal;
+    // Nickel districts can supply their half of the chain without an iron
+    // monopoly. Direct delivery of steel still supports the old recipe.
+    private static readonly Recipe SteelAlloy=Make(GoodsId.Alloy,26,Need(GoodsId.Nickel,1),Need(GoodsId.Steel,1));
+    private static readonly Dictionary<SiteType,Recipe> CoalFiring = new()
+    {
+        [SiteType.AlloyWorks] = Make(GoodsId.Alloy,26,Need(GoodsId.Nickel,2),Need(GoodsId.Coal,1)),
+        [SiteType.Foundry] = Make(GoodsId.Steel,11,Need(GoodsId.Iron,2),Need(GoodsId.Coal,1)),
+        [SiteType.Brickworks] = Make(GoodsId.Bricks,6,Need(GoodsId.Stone,2),Need(GoodsId.Coal,1))
+    };
+
+    private static Recipe ActiveRecipe(Site site,Recipe normal)
+    {
+        if(site.Type==SiteType.Assembly && site.Filter==(int)GoodsId.MachineParts) return TemporaryAssembly;
+        // Lock the fuel at ignition. A late coal delivery only accelerates the
+        // next batch. Filter is already serialized with progress in saves.
+        if(site.Type==SiteType.AlloyWorks && (site.Progress>0 ? site.Filter==(int)GoodsId.Steel :
+            site.Stock[(int)GoodsId.Steel]>0)) return SteelAlloy;
+        bool coal=site.Progress>0 ? site.Filter==(int)GoodsId.Coal : site.Stock[(int)GoodsId.Coal]>0;
+        return coal && CoalFiring.TryGetValue(site.Type,out var faster) ? faster : normal;
+    }
 
     private static int PlantStaff(SiteType type) => RequiredStage(type)>=2 ? 2 : 1;
     private bool HasInputs(Site site,Recipe recipe) => site.Stock[recipe.Output]<Capacity &&
@@ -65,9 +83,9 @@ public partial class Kuzua
         [SiteType.Workshop] = Make(GoodsId.Boards, 6, Need(GoodsId.Logs, 2)),
         [SiteType.Kiln] = Make(GoodsId.Charcoal, 9, Need(GoodsId.Logs, 2)),
         [SiteType.Foundry] = Make(GoodsId.Steel, 16, Need(GoodsId.Iron, 2), Need(GoodsId.Charcoal, 1)),
-        [SiteType.AlloyWorks] = Make(GoodsId.Alloy, 26, Need(GoodsId.Steel, 1), Need(GoodsId.Nickel, 1)),
+        [SiteType.AlloyWorks] = Make(GoodsId.Alloy, 34, Need(GoodsId.Nickel, 2), Need(GoodsId.Charcoal, 1)),
         [SiteType.Toolworks] = Make(GoodsId.Tools, 23, Need(GoodsId.Steel, 1), Need(GoodsId.Boards, 1)),
-        [SiteType.MachineWorks] = Make(GoodsId.MachineParts, 28, Need(GoodsId.Tools, 1), Need(GoodsId.Alloy, 1)),
+        [SiteType.MachineWorks] = Make(GoodsId.MachineParts, 44, Need(GoodsId.Tools, 1), Need(GoodsId.Alloy, 1)),
         [SiteType.ArmorWorks] = Make(GoodsId.Armor, 34, Need(GoodsId.Steel, 2), Need(GoodsId.Charcoal, 1)),
         [SiteType.EngineWorks] = Make(GoodsId.Engine, 38, Need(GoodsId.Alloy, 1), Need(GoodsId.MachineParts, 1)),
         [SiteType.Assembly] = Make(GoodsId.VehicleKit, 52, Need(GoodsId.Engine, 1), Need(GoodsId.Armor, 2), Need(GoodsId.Fuel, 1)),
@@ -75,29 +93,21 @@ public partial class Kuzua
         [SiteType.Fuelworks] = Make(GoodsId.Fuel, 24, Need(GoodsId.Coal, 2)),
     };
 
-    private double GatherSeconds(Site source) =>
-        source.Type == SiteType.Forest && TerrainAt(source.Position) == GroundKind.Barren ? 3.5 : 2.2;
-
-    private const double OreSlotSeconds=6.5;
     private static bool OreMine(SiteType type) => type is SiteType.IronMine or SiteType.CoalMine or SiteType.NickelMine;
-    // Yard stores infrastructure extensions in saves. On an ore deposit it is 0 or 1.
-    // Progress is the shared extraction allowance, independent of workers or their owner.
-    private static int OreSlots(Site mine) => mine.Yard>0?3:2;
-    private void RefillOre(double delta)
+    private static bool IsMine(SiteType type) => type == SiteType.Quarry || OreMine(type);
+
+    private double GatherSeconds(Site source, long owner = 0)
     {
-        foreach(var mine in _sites.Where(s=>OreMine(s.Type) && s.Remaining>0))
+        double seconds = source.Type switch
         {
-            int slots=OreSlots(mine);
-            mine.Progress=Math.Min(slots,mine.Progress+delta*slots/OreSlotSeconds);
-        }
+            SiteType.Forest when TerrainAt(source.Position) == GroundKind.Barren => 3.5,
+            SiteType.Quarry => 3.0,
+            _ when OreMine(source.Type) => source.Yard > 0 ? 2.2 : 3.3,
+            _ => 2.2
+        };
+        return source.Type == SiteType.Forest && HasLandmark(owner, SiteType.WatchTree) ? seconds / 1.25 : seconds;
     }
-    private static bool ClaimOre(Site site)
-    {
-        if(!OreMine(site.Type)) return true;
-        if(site.Progress+1e-8<1) return false;
-        site.Progress=Math.Max(0,site.Progress-1);
-        return true;
-    }
+
     private static double BuildingSeconds(SiteType type) => type switch
     {
         SiteType.EngineWorks or SiteType.ArmorWorks or SiteType.Fuelworks => 32,
@@ -105,7 +115,7 @@ public partial class Kuzua
         _ => 5
     };
 
-    private static IEnumerable<SiteType> BuildableSites => Enum.GetValues<SiteType>().Where(s => ExtractedGood(s) < 0);
+    private IEnumerable<SiteType> BuildableSites => Enum.GetValues<SiteType>().Where(s => ExtractedGood(s) < 0 && AvailableTo(LocalOwner,s));
     private static int ExtractedGood(SiteType site) => site switch
     {
         SiteType.Forest => (int)GoodsId.Logs, SiteType.Quarry => (int)GoodsId.Stone,
@@ -115,13 +125,15 @@ public partial class Kuzua
 
     private static CargoNeed[] ConstructionMaterials(SiteType type) => type switch
     {
+        SiteType.ClanForge or SiteType.CaravanInn or SiteType.WatchTree => new[] { Need(GoodsId.Boards, 6), Need(GoodsId.Stone, 4) },
+        SiteType.Watchtower => new[] { Need(GoodsId.Boards, 2), Need(GoodsId.Stone, 3) },
         SiteType.Market => new[]{Need(GoodsId.Logs,4),Need(GoodsId.Stone,2)},
         SiteType.Wall => new[]{Need(GoodsId.Stone,2)},
         SiteType.Gate => new[]{Need(GoodsId.Stone,2),Need(GoodsId.Logs,3)},
         SiteType.Tunnel => new[]{Need(GoodsId.Tools,6),Need(GoodsId.Steel,10),Need(GoodsId.Boards,12)},
-        SiteType.AlloyWorks => new[]{Need(GoodsId.Bricks,18),Need(GoodsId.Boards,16),Need(GoodsId.Nickel,5)},
+        SiteType.AlloyWorks => new[]{Need(GoodsId.Bricks,25),Need(GoodsId.Boards,22),Need(GoodsId.Nickel,7)},
         SiteType.Foundry => new[]{Need(GoodsId.Bricks,10),Need(GoodsId.Boards,8),Need(GoodsId.Iron,4)},
-        SiteType.Toolworks => new[]{Need(GoodsId.Bricks,18),Need(GoodsId.Boards,16),Need(GoodsId.Steel,4)},
+        SiteType.Toolworks => new[]{Need(GoodsId.Bricks,15),Need(GoodsId.Boards,14),Need(GoodsId.Steel,4)},
         SiteType.MachineWorks => new[]{Need(GoodsId.Bricks,12),Need(GoodsId.Tools,3),Need(GoodsId.Alloy,3)},
         SiteType.ArmorWorks => new[]{Need(GoodsId.Bricks,28),Need(GoodsId.Steel,10),Need(GoodsId.MachineParts,3)},
         SiteType.EngineWorks => new[]{Need(GoodsId.Bricks,28),Need(GoodsId.MachineParts,6),Need(GoodsId.Alloy,5)},
@@ -145,6 +157,10 @@ public partial class Kuzua
         CargoNeed[] demand = !destination.Ready ? ConstructionMaterials(destination.Type)
             : destination.Type is SiteType.Warehouse or SiteType.Port ? new[] { new CargoNeed(product, product<0?0:destination.Stock[product]+Room(destination,product)) }
             : SupplyGoods(destination.Type)
+                .Concat(destination.Type==SiteType.AlloyWorks && source.Type==SiteType.Foundry ?
+                    new[]{(int)GoodsId.Steel}:Array.Empty<int>())
+                .Concat(destination.Type == SiteType.Barracks && destination.Tier < 3
+                    ? CampStages[destination.Tier].Cost.Select(c=>c.Good) : Array.Empty<int>())
                 .Concat(destination.Type==SiteType.Assembly ? TemporaryAssembly.Input.Select(input=>input.Good) : Array.Empty<int>())
                 .Distinct().Select(good => new CargoNeed(good, InputBuffer(destination.Type, good))).ToArray();
         return product < 0 ? demand : demand.Where(input => input.Good == product).ToArray();
@@ -158,12 +174,15 @@ public partial class Kuzua
             recipe=Math.Max(recipe,TemporaryAssembly.Input.Where(input=>input.Good==good).Sum(input=>input.Count)*4);
         int training = Units.Values.Where(unit => unit.Trainer == target)
             .SelectMany(unit => unit.Cost).Where(input => input.Good == good).Select(input => input.Count * 3).DefaultIfEmpty().Max();
+        if (target == SiteType.Barracks)
+            training = Math.Max(training, CampStages.SelectMany(stage=>stage.Cost).Where(c=>c.Good==good)
+                .Select(c=>c.Count).DefaultIfEmpty().Max());
         return Math.Max(4, Math.Max(recipe, training));
     }
 
     private static string? RouteIssue(long owner, Site source, Site target)
     {
-        if (source.Type is SiteType.Farm or SiteType.Barracks or SiteType.Watchtower) return "Здесь нет продукции для вывоза";
+        if (IsLandmark(source.Type) || source.Type is SiteType.Farm or SiteType.Barracks or SiteType.Watchtower) return "Здесь нет продукции для вывоза";
         if (source == target) return "Выберите другой пункт назначения";
         if (target.Owner != owner) return "Выберите свой склад, цех или стройку";
         if (!source.Ready) return "Источник ещё строится";
@@ -175,6 +194,7 @@ public partial class Kuzua
 
     private static string NameOf(SiteType type) => type switch
     {
+        SiteType.ClanForge => Peoples[0].BuildingName, SiteType.CaravanInn => Peoples[1].BuildingName, SiteType.WatchTree => Peoples[2].BuildingName,
         SiteType.Market=>"Рынок", SiteType.Wall=>"Стена", SiteType.Gate=>"Ворота", SiteType.Tunnel=>"Тоннель",
         SiteType.Port => "Верфь", SiteType.Watchtower => "Дозорная башня", SiteType.Barracks => "Казармы", SiteType.Farm => "Ферма", SiteType.Forest => "Лес", SiteType.Quarry => "Каменоломня", SiteType.Warehouse => "Склад",
         SiteType.Workshop => "Лесопилка", SiteType.IronMine => "Железный рудник",
@@ -187,14 +207,14 @@ public partial class Kuzua
         _ => throw new ArgumentOutOfRangeException(nameof(type))
     };
 
-    private static string StockSummary(Site site)
+    private string StockSummary(Site site)
     {
         if (!site.Ready)
             return string.Join(", ", ConstructionMaterials(site.Type)
                 .Where(i => site.Stock[i.Good] < i.Count).Select(i => $"{Goods[i.Good]} {site.Stock[i.Good]}/{i.Count}"))
-                +$" · Монтаж {Math.Max(0,Math.Ceiling(BuildingSeconds(site.Type)-site.Progress))} с";
+                +$" · Монтаж {Math.Max(0,Math.Ceiling((BuildingSeconds(site.Type)-site.Progress)/ConstructionRate(site.Owner)))} с";
         if (site.Type==SiteType.Warehouse) return $"Двор {site.Stock.Sum()} / {YardSize(site)} · "+ListGoods(site.Stock);
-        if (site.Type==SiteType.Market) return "Обмен и подарки · через склады";
+        if (site.Type==SiteType.Market) return "Отправка караванов между складами";
         if (site.Type==SiteType.Gate) return site.Open?"Проход открыт для всех":"Ворота закрыты";
         if (site.Type==SiteType.Tunnel) return "Общий проход для всех держав";
         if (site.Type==SiteType.Wall) return "Преграда для отрядов и повозок";
@@ -203,18 +223,24 @@ public partial class Kuzua
             var cargo = string.Join(" · ",site.Stock.Select((q,i)=>(q,i)).Where(t=>t.q>0).Select(t=>$"{Goods[t.i]} ×{t.q}"));
             return $"Барж у причала: {site.Boats} · " + (cargo.Length==0 ? "Нет груза" : cargo);
         }
-        if (site.Type == SiteType.Watchtower) return "Защищает от осады, нападений и грабежей · радиус 155";
+        if (site.Type == SiteType.Watchtower)
+        {
+            var stats=TowerAt(site.Tier);
+            return $"Уровень {site.Tier} · обзор и защита {stats.Range} · урон {stats.Damage} каждые {stats.Interval:0.#} с\nУсиливается с развитием склада";
+        }
         if (site.Type == SiteType.Barracks && !site.Stock.Any(q => q > 0)) return "Проложите маршрут со склада или из цеха";
-        if (site.Type == SiteType.Farm) return "Снабжение · +6 мест для жителей";
+        if (IsLandmark(site.Type)) return PeopleOf(site.Owner).Effect;
+        if (site.Type == SiteType.Farm) return $"Снабжение · +{FarmSlots(site.Owner)} мест для жителей";
         if (Recipes.TryGetValue(site.Type, out var recipe))
         {
             recipe=ActiveRecipe(site,recipe);
             if (site.Stock[recipe.Output] >= Capacity) return $"Выход заполнен: {Goods[recipe.Output]} · назначьте вывоз";
             var lot=ProductionLot(site,recipe);
             var shortage = recipe.Input.Where(i => site.Stock[i.Good] < i.Count)
-                .Select(i => $"{Goods[i.Good]} {site.Stock[i.Good]}/{i.Count}");
+                .Select(i => i.Good==(int)GoodsId.Charcoal && CoalFiring.ContainsKey(site.Type) ?
+                    "Уголь или древесный уголь" : $"{Goods[i.Good]} {site.Stock[i.Good]}/{i.Count}");
             return $"{Goods[recipe.Output]} ×{site.Stock[recipe.Output]} · " +
-                (recipe.Input.All(i => site.Stock[i.Good] >= i.Count) ? $"Партия ×{lot.Units} · {Math.Max(0,Math.Ceiling(lot.Seconds-site.Progress))} с" : $"Нет: {string.Join(", ", shortage)}");
+                (recipe.Input.All(i => site.Stock[i.Good] >= i.Count) ? $"Партия ×{lot.Units} · {Math.Max(0,Math.Ceiling((lot.Seconds-site.Progress)/(ShopSpeed(site.Owner,site.Type)*PlantRates().GetValueOrDefault(site.Owner,1))))} с" : $"Нет: {string.Join(", ", shortage)}");
         }
         return string.Join(" · ", site.Stock.Select((quantity, good) => (quantity, good))
             .Where(item => item.quantity > 0).Select(item => $"{Goods[item.good]} {item.quantity}"));
@@ -247,19 +273,19 @@ public partial class Kuzua
                 Deposit(SiteType.IronMine, 274, 423, 148);
                 Deposit(SiteType.IronMine, 370, 220, 91);
                 Deposit(SiteType.CoalMine, 1002, 401, 173);
-                Deposit(SiteType.NickelMine, 680, 290, 91);
+                Deposit(SiteType.NickelMine, 680, 290, 168);
                 break;
             case MapKind.Basin:
                 Deposit(SiteType.IronMine, 365, 507, 270);
                 Deposit(SiteType.CoalMine, 721, 594, 155);
                 Deposit(SiteType.CoalMine, 311, 295, 106);
-                Deposit(SiteType.NickelMine, 837, 382, 128);
+                Deposit(SiteType.NickelMine, 837, 382, 168);
                 break;
             default:
                 Deposit(SiteType.IronMine, 716, 214, 180);
                 Deposit(SiteType.IronMine, 416, 520, 120);
                 Deposit(SiteType.CoalMine, 690, 550, 120);
-                Deposit(SiteType.NickelMine, 940, 325, 100);
+                Deposit(SiteType.NickelMine, 940, 325, 168);
                 break;
         }
 
@@ -267,7 +293,7 @@ public partial class Kuzua
         {
             var center=Valleys[district];
             bool Valid(Vector2 point) => Region(point)==biome && Bank(point)>=39 && Crest(point)<=-34 &&
-                Gap(center,point)>=190 && Gap(center,point)<=490 &&
+                Gap(center,point)>=245 && Gap(center,point)<=490 &&
                 Valleys.MinBy(home=>GapSquared(home,point))==center &&
                 !_sites.Any(site=>Gap(site.Position,point)<113);
             Vector2 Find(Vector2 around)
@@ -382,7 +408,7 @@ public partial class Kuzua
                 bool wood = _sites.Any(s => s.Type == SiteType.Forest && s.Remaining >= 100 && s.Position.DistanceTo(home.Position) < 320);
                 bool stone = _sites.Any(s => s.Type == SiteType.Quarry && s.Remaining >= 110 && s.Position.DistanceTo(home.Position) < 320);
                 bool expansion = new[] { 110, 145, 180 }.Any(radius => Enumerable.Range(0, 32)
-                    .Any(i => PlacementIssue(home.Position + Vector2.FromAngle(i * Mathf.Tau / 32) * radius) == null));
+                    .Any(i => PlacementIssue(home.Position + Vector2.FromAngle(i * Mathf.Tau / 32) * radius,authority:true,planned:SiteType.Farm) == null));
                 viable &= wood && stone && expansion;
                 if (!wood || !stone || !expansion)
                     GD.Print($"Start {map} {home.Owner}: wood={wood}, stone={stone}, expansion={expansion}");

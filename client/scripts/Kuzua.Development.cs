@@ -13,6 +13,9 @@ public partial class Kuzua
 
     private static readonly Dictionary<SiteType, SiteType[]> Requirements = new()
     {
+        [SiteType.ClanForge] = new[] { SiteType.Workshop },
+        [SiteType.CaravanInn] = new[] { SiteType.Workshop },
+        [SiteType.WatchTree] = new[] { SiteType.Workshop },
         [SiteType.Port] = new[] { SiteType.Workshop },
         [SiteType.Watchtower] = new[] { SiteType.Barracks },
         [SiteType.Barracks] = new[] { SiteType.Workshop },
@@ -32,64 +35,75 @@ public partial class Kuzua
 
     private static int RecruitSeconds(UnitJob role) => role switch
     {
-        UnitJob.Laborer => 5, UnitJob.Scout => 6, UnitJob.Archer => 8,
+        UnitJob.Laborer => 30, UnitJob.Scout => 6, UnitJob.Archer => 8,
         UnitJob.Guard => 10, UnitJob.Spear => 12, _ => 20
     };
 
-    private int CapacityFor(long owner) => 8 + 6 * _sites.Count(s => s.Owner == owner && s.Ready && s.Type == SiteType.Farm);
+    private int CapacityFor(long owner) => 8 + FarmSlots(owner) * _sites.Count(s => s.Owner == owner && s.Ready && s.Type == SiteType.Farm);
     private int Occupied(long owner) => _workers.Count(w => w.Owner == owner && w.Health > 0)
         + _sites.Where(s => s.Owner == owner).Sum(s => s.Recruits.Count);
 
-    private string? RecruitIssue(long owner, UnitSpec spec, out Site? trainer)
+    private static int RequiredBarracks(UnitJob role) => role switch
     {
-        trainer = null;
+        UnitJob.Guard => 2,
+        UnitJob.Spear or UnitJob.Armor => 3,
+        _ => 1
+    };
+
+    private static int QueueCapacity(Site site) => site.Type == SiteType.Warehouse ? 1 : TrainingSlots;
+
+    private static bool Unlocked(Site site, UnitJob role) =>
+        site.Ready && Units.TryGetValue(role, out var spec) && site.Type == spec.Trainer &&
+        site.Tier >= RequiredBarracks(role);
+
+    private string? RecruitIssue(long owner, Site trainer, UnitJob role)
+    {
+        if (trainer.Owner != owner || !Unlocked(trainer,role)) return "Набор недоступен";
+        if (trainer.UpgradeLeft > 0) return "Идёт развитие";
+        if (trainer.Course != 0) return "Идут учения";
+        if (trainer.Recruits.Count >= QueueCapacity(trainer)) return "Очередь заполнена";
         if (Occupied(owner) >= CapacityFor(owner)) return "Нужна ферма";
-        var eligible = _sites.Where(s => s.Ready && s.Owner == owner && s.Type == spec.Trainer).ToArray();
-        if (eligible.Length == 0) return "Нужно здание";
-        eligible = eligible.Where(s => s.UpgradeLeft == 0).ToArray();
-        if (eligible.Length == 0) return "Идёт развитие";
-        eligible = eligible.Where(s => s.Course == 0).ToArray();
-        if (eligible.Length == 0) return "Идут учения";
-        if (eligible.All(s => s.Recruits.Count >= TrainingSlots)) return "Очередь заполнена";
-        trainer = eligible.Where(s => s.Recruits.Count < TrainingSlots && spec.Cost.All(c => FreeStock(s,c.Good) >= c.Count))
-            .MinBy(s => s.Recruits.Count);
-        return trainer == null ? "Доставьте материалы" : null;
+        if (_workers.Count + _sites.Sum(s => s.Recruits.Count) >= 240) return "Достигнут предел отрядов";
+        foreach (var c in Units[role].Cost)
+        {
+            int missing = c.Count - FreeStock(trainer,c.Good);
+            if (missing > 0) return $"Нужно ещё · {Goods[c.Good]} ×{missing}";
+        }
+        return null;
     }
 
-    private void Train(long owner, int role)
+    private void Train(long owner, int role, int index)
     {
+        if (index < 0 || index >= _sites.Count || _sites[index].Owner != owner ||
+            !Units.TryGetValue((UnitJob)role, out var spec)) return;
+        var trainer = _sites[index];
         var job = (UnitJob)role;
-        if (!Units.TryGetValue(job,out var spec)) return;
-        var reason = RecruitIssue(owner,spec,out var trainer);
-        if (reason != null || trainer == null)
+        if (RecruitIssue(owner,trainer,job) is { } reason)
         {
-            NotifyShipment(owner,$"{spec.Name} · {reason} · {NameOf(spec.Trainer)}",Cue.Blocked);
-            return;
-        }
-        if (_workers.Count + _sites.Sum(s => s.Recruits.Count) >= 240)
-        {
-            NotifyShipment(owner,"Достигнут общий предел отрядов",Cue.Blocked);
+            NotifyShipment(owner,reason,Cue.Blocked);
             return;
         }
         foreach (var cost in spec.Cost) trainer.Stock[cost.Good] -= cost.Count;
         trainer.Recruits.Add(job);
-        NotifyShipment(owner,$"{NameOf(trainer.Type)} · {spec.Name} в очереди · {trainer.Recruits.Count}/{TrainingSlots}");
+        NotifyShipment(owner,$"{NameOf(trainer.Type)} · {spec.Name} · {trainer.Recruits.Count}/{QueueCapacity(trainer)}");
     }
 
-    private void CancelRecruit(long owner,int index)
+    private void CancelRecruit(long owner, int index, int slot = -1)
     {
         if (index < 0 || index >= _sites.Count) return;
         var site = _sites[index];
         if (site.Owner != owner || site.Recruits.Count == 0) return;
-        var spec = Units[site.Recruits[^1]];
+        if (slot == -1) slot = site.Recruits.Count - 1;
+        if (slot < 0 || slot >= site.Recruits.Count) return;
+        var spec = Units[site.Recruits[slot]];
         if (site.Type==SiteType.Warehouse ? site.Stock.Sum()+spec.Cost.Sum(c=>c.Count)>YardSize(site) : spec.Cost.Any(c => site.Stock[c.Good] + c.Count > Capacity))
         {
             NotifyShipment(owner,"Освободите место для возврата материалов",Cue.Blocked);
             return;
         }
         foreach (var c in spec.Cost) site.Stock[c.Good] += c.Count;
-        site.Recruits.RemoveAt(site.Recruits.Count-1);
-        if (site.Recruits.Count == 0) site.TrainingTime = 0;
+        site.Recruits.RemoveAt(slot);
+        if (slot == 0) site.TrainingTime = 0;
         NotifyShipment(owner,$"{spec.Name} · материалы возвращены");
     }
 
@@ -116,14 +130,17 @@ public partial class Kuzua
         bool gated = _sites.Count == before && RequiredStage(SiteType.Assembly) == 3 &&
             new[]{SiteType.Fuelworks,SiteType.EngineWorks,SiteType.ArmorWorks}.All(type=>RequiredStage(type)==2);
         _warehouse.Stock[0] = 30;
-        for (int i = 0; i < 3; i++) Train(1,(int)UnitJob.Laborer);
-        bool capped = _warehouse.Recruits.Count == 2 && _warehouse.Stock[0] == 18;
+        for (int i = 0; i < 3; i++) Train(1,(int)UnitJob.Laborer,0);
+        bool capped = _warehouse.Recruits.Count == 1 && _warehouse.Stock[0] == 24;
         for (int i = 0; i < 23; i++) Simulate(.1);
         RestoreParty(CaptureParty());
-        bool kept = _warehouse.Recruits.Count == 2 && Math.Abs(_warehouse.TrainingTime - 2.3) < .001;
+        bool kept = _warehouse.Recruits.Count == 1 && Math.Abs(_warehouse.TrainingTime - 2.3) < .001;
         CancelRecruit(1,0);
-        bool refund = _warehouse.Stock[0] == 24 && _warehouse.Recruits.Count == 1;
-        for (int i = 0; i < 27; i++) Simulate(.1);
+        bool refund = _warehouse.Stock[0] == 30 && _warehouse.Recruits.Count == 0 && _warehouse.TrainingTime == 0;
+        Train(1,(int)UnitJob.Laborer,0);
+        for (int i = 0; i < 299; i++) Simulate(.1);
+        capped &= _workers.Count == 6 && _warehouse.Recruits.Count == 1;
+        Simulate(.1);
         bool trained = _workers.Count == 7 && _warehouse.Recruits.Count == 0;
         ApplyOrder(1,"build",(int)SiteType.Farm,0,new Vector2(637,365),0,new[] {0});
         for (int i = 0; i < 900 && !_sites[^1].Ready; i++) Simulate(.1);
@@ -138,7 +155,7 @@ public partial class Kuzua
         bool secure = _warehouse.UpgradeLeft == 0 && _warehouse.Stock[boards] == 8;
         Advance(1,0);
         Advance(1,0);
-        Train(1,(int)UnitJob.Laborer);
+        Train(1,(int)UnitJob.Laborer,0);
         for (int i = 0; i < 52; i++) Simulate(.1);
         RestoreParty(CaptureParty());
         bool paid = _warehouse.Stock[(int)GoodsId.Bricks] == 0 && _warehouse.Stock[boards] == 8 && _warehouse.Stock[stone] == 8 && _warehouse.Recruits.Count == 0
@@ -158,6 +175,6 @@ public partial class Kuzua
         if (s.Recruits.Count == 0) return "";
         var role = s.Recruits[0];
         int remaining = (int)Math.Ceiling(RecruitSeconds(role)-s.TrainingTime);
-        return $"Обучение · {Units[role].Name} · {remaining} с · очередь {s.Recruits.Count}/{TrainingSlots}\n";
+        return $"Найм · {Units[role].Name} · {remaining} с · {s.Recruits.Count}/{QueueCapacity(s)}\n";
     }
 }

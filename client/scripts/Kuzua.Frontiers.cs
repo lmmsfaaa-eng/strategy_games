@@ -127,7 +127,15 @@ public partial class Kuzua
         {
             p=Wrap(p);
             if(left==0 || Bank(p)<40 || Crest(p)>-32 || Region(p)==GroundKind.Barren) return;
-            foreach(var home in Valleys) if(Gap(p,home)<232 && (p.X>home.X || Gap(p,home)<181)) return;
+            // Keep a plantable inner ring on both sides of each starting yard.
+            // A forest stand blocks placement up to 105 units from its centre.
+            // The western starter grove is fixed on the host's resource side.
+            foreach(var home in Valleys)
+            {
+                float angle=(Near(home,p)-home).Angle();
+                float radius=home==Valleys[0] && p.X<home.X ? 181 : 306+24*Mathf.Sin(angle*3+home.Y);
+                if(GapSquared(p,home)<radius*radius) return;
+            }
             if(Gap(p,new Vector2(809,1015))<178) return;
             if(_sites.Exists(s=>Gap(p,s.Position)<(s.Type==SiteType.Forest?53:99))) return;
             _sites.Add(new Site(SiteType.Forest,p){Owner=0,Remaining=logs});

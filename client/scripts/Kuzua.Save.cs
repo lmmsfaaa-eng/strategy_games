@@ -18,14 +18,14 @@ public partial class Kuzua
         public static Point From(Vector2 position) => new(position.X, position.Y);
     }
     private sealed record SavedSite(SiteType Type, Point Position, long Owner, bool Ready, int[] Stock,
-        int Remaining, double Progress, Point? Rally = null, UnitJob[]? Recruits = null, double TrainingTime = 0, int Tier = 1, double UpgradeLeft = 0, int Studies = 0, int Course = 0, double StudyLeft = 0, int Wear = 0, double Reload = 0, int Filter = 2, int Boats = 0, double BoatLeft = 0,int Yard=0,bool Open=false);
+        int Remaining, double Progress, Point? Rally = null, UnitJob[]? Recruits = null, double TrainingTime = 0, int Tier = 1, double UpgradeLeft = 0, int Studies = 0, int Course = 0, double StudyLeft = 0, int Wear = 0, double Reload = 0, int Filter = 2, int Boats = 0, double BoatLeft = 0,int Yard=0,bool Open=false,int[]? Miners=null);
     private sealed record SavedWorker(Point Position, long Owner, UnitJob Job, int Health, int Cargo, int Amount,
         int Source, int Destination, bool Building, double Work, Point? Move, int Enemy, int Escort,
-        double Cooldown, string Status, Stance Stance = Stance.Normal, Point? ReturnPoint = null, int Structure = -1,int[]? Loot=null);
+        double Cooldown, string Status, Stance Stance = Stance.Normal, Point? ReturnPoint = null, int Structure = -1,int[]? Loot=null, double DefenceLeft=0);
     private sealed record Raid(int Worker, int Shipment);
     private sealed record SavedSurvey(long Owner, byte[] Area, Dictionary<int, MapSite> Sites);
     private sealed record SavedGame(int Version, MapKind Map, SavedSite[] Sites, SavedWorker[] Workers,
-        Shipment[] Shipments, Raid[] Raiders, Dictionary<string, long> Seats, SavedSurvey[]? Survey = null, Dictionary<long,Dictionary<int,Industry>>? Industry=null,Offer[]? Offers=null);
+        Shipment[] Shipments, Raid[] Raiders, Dictionary<string, long> Seats, SavedSurvey[]? Survey = null, Race[]? Races=null, Council? Summit=null, TradeLink[]? Pacts=null, NeighborWorld? Neighbors=null);
     private const string SaveLocation = "user://party.json";
     private readonly Dictionary<string, long> _seatOwners = new(StringComparer.Ordinal);
     private readonly Dictionary<long, long> _connectedSeats = new();
@@ -83,19 +83,21 @@ public partial class Kuzua
     private static int ReferenceIndex<T>(List<T> list, T? value) where T : class =>
         value == null ? -1 : list.FindIndex(item => ReferenceEquals(item, value));
 
-    private SavedGame CaptureParty() => new(1, _map,
+    private SavedGame CaptureParty() => new(2, _map,
         _sites.Select(s => new SavedSite(s.Type, Point.From(s.Position), s.Owner, s.Ready,
-            (int[])s.Stock.Clone(), s.Remaining, s.Progress,s.Rally is { } rally ? Point.From(rally) : null, s.Recruits.ToArray(), s.TrainingTime, s.Tier, s.UpgradeLeft, s.Studies, s.Course, s.StudyLeft, s.Wear, s.Reload, s.Filter, s.Boats, s.BoatLeft,s.Yard,s.Open)).ToArray(),
+            (int[])s.Stock.Clone(), s.Remaining, s.Progress,s.Rally is { } rally ? Point.From(rally) : null, s.Recruits.ToArray(), s.TrainingTime, s.Tier, s.UpgradeLeft, s.Studies, s.Course, s.StudyLeft, s.Wear, s.Reload, s.Filter, s.Boats, s.BoatLeft,s.Yard,s.Open,
+            s.Miners.Count == 0 ? null : s.Miners.Select(w => _workers.IndexOf(w)).ToArray())).ToArray(),
         _workers.Select(w => new SavedWorker(Point.From(w.Position), w.Owner, w.Job, w.Health, w.Cargo, w.Amount,
             ReferenceIndex(_sites, w.Source), ReferenceIndex(_sites, w.Destination), w.Building, w.Work,
             w.MoveTarget is { } move ? Point.From(move) : null, ReferenceIndex(_workers, w.Enemy),
-            ReferenceIndex(_shipments, w.Escort), w.AttackCooldown, w.Status,w.Stance,w.ReturnPoint is { } back ? Point.From(back) : null,ReferenceIndex(_sites,w.Structure),w.Loot)).ToArray(),
+            ReferenceIndex(_shipments, w.Escort), w.AttackCooldown, w.Status,w.Stance,w.ReturnPoint is { } back ? Point.From(back) : null,ReferenceIndex(_sites,w.Structure),w.Loot,w.DefenceLeft)).ToArray(),
         _shipments.ToArray(), _raidTargets.Select(r => new Raid(ReferenceIndex(_workers, r.Worker),
             ReferenceIndex(_shipments, r.Target))).Where(r => r.Worker >= 0 && r.Shipment >= 0).ToArray(),
         new Dictionary<string, long>(_seatOwners, StringComparer.Ordinal),
         _surveys.OrderBy(pair => pair.Key).Select(pair => new SavedSurvey(pair.Key,
             pair.Value.Area.Select(value => value == 255 ? (byte)128 : value).ToArray(),
-            new Dictionary<int, MapSite>(pair.Value.Sites))).ToArray(),null,_offers.ToArray());
+            new Dictionary<int, MapSite>(pair.Value.Sites))).ToArray(),(Race[])_races.Clone(),
+        _council is { } summit ? summit with {Votes=(Ballot[])summit.Votes.Clone()} : null, _links.ToArray(), CopyNeighbors(_neighbors));
 
     private void SaveParty(string location = SaveLocation)
     {
@@ -137,30 +139,42 @@ public partial class Kuzua
 
     private void RestoreParty(SavedGame save)
     {
-        if (save.Version != 1 || !Enum.IsDefined(save.Map) || save.Sites is not { Length: > 0 and <= 800 }
+        if (save.Version is not (1 or 2) || !Enum.IsDefined(save.Map) || save.Sites is not { Length: > 0 and <= 800 }
             || save.Workers is not { Length: <= 240 } || save.Shipments is not { Length: <= 80 }
             || save.Raiders == null || save.Seats == null || save.Seats.Count > Starts.Length)
             throw new InvalidDataException("Неизвестный формат партии");
+        var races = save.Races ?? new Race[LobbyCapacity]; // Existing games predate race selection.
+        if (races.Length != LobbyCapacity || races.Any(r => !Enum.IsDefined(r)))
+            throw new InvalidDataException("Неверный состав рас");
         if (save.Sites.Any(s => s == null || !Enum.IsDefined(s.Type) || !Valid(s.Position) || (s.Rally != null && !Valid(s.Rally))
                 || s.Yard is <0 or >3 || s.Stock == null || s.Stock.Length != Goods.Length || s.Stock.Any(q => q is < 0 or > MaxCargo)
                 || s.Filter < 0 || s.Filter >= Goods.Length || s.Boats<0 || !ValidNumber(s.BoatLeft) || s.BoatLeft>15
                 || ((s.Boats>0 || s.BoatLeft>0) && (!s.Ready || s.Type!=SiteType.Port))
-                || s.Wear < 0 || s.Wear > Strength(s.Type) || (s.Ready && s.Wear == Strength(s.Type)) || !ValidNumber(s.Reload)
+                || s.Wear < 0 || s.Wear > Strength(s.Type,s.Tier) || (s.Ready && s.Wear == Strength(s.Type,s.Tier)) || !ValidNumber(s.Reload)
                 || s.Studies is < 0 or > 3 || s.Course is < 0 or > 2 || !ValidNumber(s.StudyLeft)
                 || (s.Course == 0) != (s.StudyLeft == 0)
                 || ((s.Course != 0 || s.Studies != 0) && s.Type != SiteType.Barracks) || (s.Course != 0 && !s.Ready)
                 || (s.Course > 0 && (s.StudyLeft > Drills[s.Course-1].Seconds || s.Recruits is { Length: > 0 } || (s.Studies & (1 << (s.Course-1))) != 0))
                 || s.Tier is < 1 or > 3 || !ValidNumber(s.UpgradeLeft) || s.UpgradeLeft < 0
-                || ((s.Tier > 1 || s.UpgradeLeft > 0) && (!s.Ready || s.Type != SiteType.Warehouse))
-                || (s.UpgradeLeft > 0 && (s.Tier == 3 || s.UpgradeLeft > Stages[s.Tier].Seconds || s.Recruits is { Length: > 0 }))
+                || (s.Tier > 1 && (!s.Ready || s.Type is not (SiteType.Warehouse or SiteType.Barracks or SiteType.Watchtower)))
+                || (s.UpgradeLeft > 0 && (!s.Ready || s.Type is not (SiteType.Warehouse or SiteType.Barracks)))
+                || (s.UpgradeLeft > 0 && (s.Tier == 3 || s.UpgradeLeft > StagesFor(s.Type)[s.Tier].Seconds || s.Course != 0 || s.Recruits is { Length: > 0 }))
                 || !ValidNumber(s.TrainingTime) || s.Recruits is { Length: > TrainingSlots }
-                || (s.Recruits != null && s.Recruits.Any(job => !Units.TryGetValue(job,out var spec) || (spec.Trainer != s.Type && !LegacyTrainer(job,s.Type))))
+                || (s.Recruits is { Length: > 0 } line && (!s.Ready ||
+                    (save.Version == 2 && s.Type == SiteType.Warehouse && line.Length > 1) ||
+                    line.Any(job => !Units.TryGetValue(job,out var spec) ||
+                        !(spec.Trainer == s.Type && RequiredBarracks(job) <= s.Tier ||
+                          save.Version == 1 && (spec.Trainer == s.Type || LegacyTrainer(job,s.Type)))) ||
+                    s.TrainingTime > RecruitSeconds(line[0])))
+                || (s.Recruits is not { Length: > 0 } && s.TrainingTime > 0)
                 || !ValidNumber(s.Progress) || s.Remaining < 0)
             || !save.Sites.Any(s => s.Owner == 1 && s.Type == SiteType.Warehouse)
             || save.Workers.Any(w => w == null || !Valid(w.Position) || !Enum.IsDefined(w.Stance) || (w.ReturnPoint != null && !Valid(w.ReturnPoint)) || (w.Move != null && !Valid(w.Move))
                 || !Units.ContainsKey(w.Job) || w.Health < 0 || w.Health > Units[w.Job].Health
                 || (w.Loot!=null && !ValidLoad(w.Loot)) || w.Cargo < -1 || w.Cargo >= Goods.Length || w.Amount is < 0 or > MaxCargo
                 || (w.Amount > 0 && w.Cargo < 0) || !ValidNumber(w.Work) || !ValidNumber(w.Cooldown)
+                || !ValidNumber(w.DefenceLeft) || w.DefenceLeft > 2.5 ||
+                    (w.DefenceLeft > 0 && (w.Job != UnitJob.Laborer || w.ReturnPoint == null))
                 || !Index(w.Structure,save.Sites.Length)
                 || (w.Structure >= 0 && (!save.Sites[w.Structure].Ready || ExtractedGood(save.Sites[w.Structure].Type) >= 0 ||
                     (save.Sites[w.Structure].Owner == w.Owner) != (w.Job == UnitJob.Laborer) ||
@@ -172,7 +186,7 @@ public partial class Kuzua
                 || (s.CoursePoint!=null && !Valid(s.CoursePoint))
                 || (s.Patrol && (s.Home<0 || s.Target!=s.Home || s.Passengers!=null || s.Amount!=0 || s.Follow==s.Id))
                 || s.Good < 0 || s.Good >= Goods.Length || s.Amount is < 0 or > MaxCargo || !Index(s.Home,save.Sites.Length)
-                || (s.Home < 0 ? s.Amount==0 && !s.Returning : save.Sites[s.Home].Type!=SiteType.Port || save.Sites[s.Home].Owner!=s.Owner ||
+                || (s.Home < 0 ? s.Amount==0 && !s.Returning && !s.Processing : save.Sites[s.Home].Type!=SiteType.Port || save.Sites[s.Home].Owner!=s.Owner ||
                     save.Sites[s.Target].Type!=SiteType.Port || (s.Amount==0)!=(s.Home==s.Target))
                 || s.Id is < 0 or >= int.MaxValue - 80 || !float.IsFinite(s.X) || !float.IsFinite(s.Y))
             || BadMarket(save)
@@ -194,6 +208,29 @@ public partial class Kuzua
             charts.Select(chart => chart.Owner).Distinct().Count() != charts.Length))
             throw new InvalidDataException("Повреждены сведения разведки");
 
+        for (int i = 0; i < save.Sites.Length; i++)
+        {
+            if (save.Sites[i].Miners is not { } line) continue;
+            if (!IsMine(save.Sites[i].Type) || line.Length > save.Workers.Length ||
+                line.Distinct().Count() != line.Length || line.Any(id => id < 0 || id >= save.Workers.Length ||
+                    save.Workers[id].Source != i || save.Workers[id].Destination < 0 ||
+                    save.Workers[id].Job != UnitJob.Laborer || save.Workers[id].Amount != 0 ||
+                    save.Workers[id].Health <= 0 || save.Shipments.Any(ship=>ship.Passengers?.Contains(id)==true)))
+                throw new InvalidDataException("Повреждена очередь у забоя");
+        }
+
+        var landmarks = save.Sites.Where(s => IsLandmark(s.Type)).ToArray();
+        if (landmarks.GroupBy(s=>s.Owner).Any(group=>group.Count()>1) ||
+            landmarks.Any(s => s.Owner is < 1 or > LobbyCapacity || Peoples[(int)races[s.Owner-1]].Landmark != s.Type))
+            throw new InvalidDataException("Особое здание не соответствует расе владельца");
+        ValidateCouncil(save.Summit,save.Sites);
+        ValidateLinks(save.Pacts);
+        ValidateNeighbors(save);
+        _neighbors=CopyNeighbors(save.Neighbors);
+        _council = save.Summit is { } summit ? summit with {Votes=(Ballot[])summit.Votes.Clone()} : null;
+        _links.Clear();
+        if (save.Pacts!=null) _links.AddRange(save.Pacts);
+        _races = (Race[])races.Clone();
         ResetVisibility();
         if (save.Survey != null)
             foreach (var chart in save.Survey)
@@ -204,13 +241,16 @@ public partial class Kuzua
             }
         _sites.Clear();
         _workers.Clear();
-        _offers.Clear();
-        if (save.Offers!=null) _offers.AddRange(save.Offers);
-        _offerId=_offers.Select(o=>o.Id).DefaultIfEmpty().Max();
         _shipments.Clear();
         _nextShipmentId = save.Shipments.Select(shipment => shipment.Id).DefaultIfEmpty().Max() + 1;
         foreach (var shipment in save.Shipments)
-            _shipments.Add(shipment.Id > 0 ? shipment : shipment with { Id = _nextShipmentId++ });
+        {
+            // A V1 cart waiting for processing unloaded its goods already.
+            // Bring it back empty without charging the destination.
+            var cart=shipment.Processing ? shipment with {Processing=false,Returning=true,Target=shipment.Origin,
+                Via=null,Waiting=false,Amount=0,Load=SingleLoad(shipment.Good,0)} : shipment;
+            _shipments.Add(cart.Id>0 ? cart : cart with { Id=_nextShipmentId++ });
+        }
         _raidTargets.Clear();
         _seatOwners.Clear();
         foreach (var seat in save.Seats) _seatOwners.Add(seat.Key, seat.Value);
@@ -219,16 +259,32 @@ public partial class Kuzua
             var site = new Site(item.Type, item.Position.Vector, item.Ready)
             { Owner = item.Owner, Remaining = item.Remaining, Progress = item.Progress, Rally = item.Rally?.Vector };
             item.Stock.CopyTo(site.Stock, 0);
-            if (item.Recruits != null) site.Recruits.AddRange(item.Recruits);
-            site.TrainingTime = item.TrainingTime;
             site.Tier = item.Tier;
+            site.TrainingTime = item.TrainingTime;
+            if (item.Recruits is { Length: > 0 } recruits)
+            {
+                if (save.Version == 1)
+                {
+                    // V1 had scouts at warehouses and vehicle training in factories.
+                    // Give back previously paid inputs for jobs with no compatible slot.
+                    foreach (var role in recruits)
+                    {
+                        if (Unlocked(site,role) && site.Recruits.Count < QueueCapacity(site)) site.Recruits.Add(role);
+                        else foreach (var cost in Units[role].Cost) site.Stock[cost.Good] += cost.Count;
+                    }
+                    if (!Unlocked(site,recruits[0])) site.TrainingTime = 0;
+                    else if (recruits[0] == UnitJob.Laborer) site.TrainingTime *= RecruitSeconds(UnitJob.Laborer)/5.0;
+                }
+                else site.Recruits.AddRange(recruits);
+            }
             site.UpgradeLeft = item.UpgradeLeft;
             site.Course = item.Course;
             site.Studies = item.Studies;
             site.StudyLeft = item.StudyLeft;
             site.Wear = item.Wear;
             site.Reload = item.Reload;
-            site.Filter = item.Filter;
+            site.Filter = save.Version==1 && item.Type==SiteType.AlloyWorks && item.Progress>0
+                ? (int)GoodsId.Steel : item.Filter;
             site.Boats = item.Boats;
             site.BoatLeft = item.BoatLeft;
             site.Yard=item.Yard; site.Open=item.Open;
@@ -241,8 +297,11 @@ public partial class Kuzua
                 Source = item.Source < 0 ? null : _sites[item.Source], Destination = item.Destination < 0 ? null : _sites[item.Destination],
                 Structure = item.Structure < 0 ? null : _sites[item.Structure],
                 Building = item.Building, Work = item.Work, MoveTarget = item.Move?.Vector, Stance = item.Stance, ReturnPoint = item.ReturnPoint?.Vector,
-                Escort = item.Escort < 0 ? null : _shipments[item.Escort], AttackCooldown = item.Cooldown, Status = item.Status
+                Escort = item.Escort < 0 ? null : _shipments[item.Escort], AttackCooldown = item.Cooldown, Status = item.Status, DefenceLeft=item.DefenceLeft
             });
+        for (int i = 0; i < save.Sites.Length; i++)
+            if (save.Sites[i].Miners is { } line)
+                foreach (int id in line) _sites[i].Miners.Add(_workers[id]);
         for (int i = 0; i < _workers.Count; i++)
             if (save.Workers[i].Enemy >= 0) _workers[i].Enemy = _workers[save.Workers[i].Enemy];
         foreach(var ship in _shipments)
@@ -262,6 +321,7 @@ public partial class Kuzua
         foreach (var entity in _people.Values) entity.Root.QueueFree();
         _people.Clear();
         ResetTerrain();
+        UpdateSight(.1);
 
         static bool Valid(Point? point) => point != null && point.Vector.IsFinite();
         static bool ValidNumber(double number) => double.IsFinite(number) && number >= 0;

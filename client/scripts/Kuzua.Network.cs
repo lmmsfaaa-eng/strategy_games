@@ -10,11 +10,11 @@ namespace IH.Client;
 
 public partial class Kuzua
 {
-    private sealed record MapSite(int Type, float X, float Y, bool Ready, long Owner, int[] Stock, int Remaining, SiteKnowledge Knowledge, Point? Rally = null, UnitJob[]? Recruits = null, double TrainingTime = 0, int Tier = 1, double UpgradeLeft = 0, int Studies = 0, int Course = 0, double StudyLeft = 0, int Wear = 0, double Reload = 0, int Filter = 2, int Boats = 0, double BoatLeft = 0,int Yard=0,bool Open=false,bool Active=false);
+    private sealed record MapSite(int Type, float X, float Y, bool Ready, long Owner, int[] Stock, int Remaining, SiteKnowledge Knowledge, Point? Rally = null, UnitJob[]? Recruits = null, double TrainingTime = 0, int Tier = 1, double UpgradeLeft = 0, int Studies = 0, int Course = 0, double StudyLeft = 0, int Wear = 0, double Reload = 0, int Filter = 2, int Boats = 0, double BoatLeft = 0,int Yard=0,bool Open=false,bool Active=false,int Miners=0,int GoodsMask=0);
     private sealed record MapWorker(float X, float Y, long Owner, string Status, int Amount, int Cargo,
-        UnitJob Job, int Health, PawnAction Action, bool Aboard=false, int SupplyFrom=-1, int SupplyTo=-1);
-    private sealed record Shipment(long Owner, int Target, int Good, int Amount, float X, float Y, int Id = 0, int Home = -1, int[]? Passengers=null, Point? Landing=null, bool Patrol=false, int Hull=BargeLife, int Follow=0, Point? CoursePoint=null, double Recovery=0, int Flash=0, int Origin=-1, int Want=-1, int Price=0, long Partner=0, bool Returning=false,int[]? Load=null,int[]? Reserve=null,bool Gift=false,bool Waiting=false,Point? Via=null,int TollGood=-1,int TollCount=0,bool Processing=false);
-    private sealed record Snapshot(MapKind Map, long Seat, MapSite?[] Sites, MapWorker[] Workers, Shipment[] Shipments, byte[] Survey, Dictionary<long,Dictionary<int,Industry>> Industry, Offer[] Offers, Dictionary<int,int> Market);
+        UnitJob Job, int Health, PawnAction Action, bool Aboard=false, int SupplyFrom=-1, int SupplyTo=-1, double DigTime=0);
+    private sealed record Shipment(long Owner, int Target, int Good, int Amount, float X, float Y, int Id = 0, int Home = -1, int[]? Passengers=null, Point? Landing=null, bool Patrol=false, int Hull=BargeLife, int Follow=0, Point? CoursePoint=null, double Recovery=0, int Flash=0, int Origin=-1, long Partner=0, bool Returning=false,int[]? Load=null,bool Waiting=false,Point? Via=null,bool Processing=false);
+    private sealed record Snapshot(MapKind Map, long Seat, MapSite?[] Sites, MapWorker[] Workers, Shipment[] Shipments, byte[] Survey, Dictionary<int,int> Market, Race[] Races, Council? Summit, TradeLink[] Pacts);
     private readonly List<Shipment> _shipments = new();
     private int _nextShipmentId = 1;
     private const int Port = 27125;
@@ -156,6 +156,7 @@ public partial class Kuzua
         _peer = peer;
         Multiplayer.MultiplayerPeer = peer;
         _initialNetworkView = false;
+        _incomingWorld.Reset();
         if (!host) { _network.Text = "Подключение…"; return true; }
         _network.Text = $"UDP {Port}";
         return true;
@@ -188,10 +189,33 @@ public partial class Kuzua
             _workers.Add(new Worker(start + new Vector2((i - 3) * 23, 56)) { Owner = owner });
     }
 
-    private void Send(string order, int a, int b, Vector2 position, int amount = 0, int price = 0)
+    // Keep geography and regional abundance beyond the starter clearing.
+    // In competitive Atlas starts the host used to walk three times as far
+    // for stone. Also keep trees outside the 72-unit depot footprint.
+    private void BalanceOpening()
+    {
+        if(!LargeWorld) return;
+        for(int i=0;i<_sites.Count;i++)
+        {
+            var home=_sites[i];
+            if(home.Type!=SiteType.Warehouse || !IsTradePost(home)) continue;
+            var wood=_sites[i+1];
+            var quarry=_sites[i==0?3:i+2];
+            wood.Position=home.Position+new Vector2(-102,-60);
+            wood.Remaining=160;
+            quarry.Position=home.Position+new Vector2(98,-72);
+            quarry.Remaining=180;
+            int number=0;
+            foreach(var w in _workers.Where(w=>w.Owner==home.Owner))
+                w.Position=home.Position+new Vector2((number++-2.5f)*23,90);
+        }
+        ResetVisibility();
+    }
+
+    private void Send(string order, int a, int b, Vector2 position, int amount = 0)
     {
         if (_lobbyWaiting) return;
-        int[] workers = order=="offer" ? new[]{price} : _selected.Select(w => _workers.IndexOf(w)).Where(i => i >= 0).ToArray();
+        int[] workers = _selected.Select(w => _workers.IndexOf(w)).Where(i => i >= 0).ToArray();
         if (IsAuthority) ApplyOrder(LocalOwner, order, a, b, position, amount, workers);
         else RpcId(1, nameof(ReceiveOrder), order, a, b, position, amount, workers);
     }
@@ -199,15 +223,21 @@ public partial class Kuzua
     [Rpc(MultiplayerApi.RpcMode.AnyPeer, TransferMode = MultiplayerPeer.TransferModeEnum.Reliable)]
     private void ReceiveOrder(string order, int a, int b, Vector2 position, int amount, int[] workers)
     {
-        if (!Multiplayer.IsServer() || _lobbyWaiting || order is "trade" or "offer") return;
+        if (!Multiplayer.IsServer() || _lobbyWaiting || order=="trade") return;
         if (_connectedSeats.TryGetValue(Multiplayer.GetRemoteSenderId(), out long seat))
             ApplyOrder(seat, order, a, b, position, amount, workers);
     }
 
     private void ApplyOrder(long owner, string order, int a, int b, Vector2 position, int amount, int[] ids)
     {
+        if (order=="contribute")
+        {
+            Vote(owner,a,(Project)b);
+            return;
+        }
         if (InfrastructureOrder(owner,order,a,position)) return;
-        if (ids.Length > 240 || MarketOrder(owner,order,a,b,position,amount,ids.Length==1 ? ids[0] : 0,ids)) return;
+        if (ids.Length > 240) return;
+        if (order=="dispatch") { Dispatch(owner,a,b,ids); return; }
         var workers = ids.Distinct().Where(id => id >= 0 && id < _workers.Count)
             .Select(id => _workers[id]).Where(w => w.Owner == owner && w.Health > 0 && !w.Aboard).ToArray();
         if (order is "patrol" or "hold" or "sweep") { AssignTactics(owner,order,position,workers); return; }
@@ -227,8 +257,8 @@ public partial class Kuzua
         if (order is "siege" or "repair") { StructureOrder(owner,a,workers,order == "repair"); return; }
         if (order == "study") { Study(owner,a,b); return; }
         if (order == "advance") { Advance(owner,a); return; }
-        if (order == "cancelRecruit") { CancelRecruit(owner,a); return; }
-        if (order == "train") { Train(owner, a); return; }
+        if (order == "cancelRecruit") { CancelRecruit(owner,a,b-1); return; }
+        if (order == "train") { Train(owner,a,b); return; }
         if (order is "attack" or "escort") { CombatOrder(owner, order, a, position, workers); return; }
         if (order == "stop")
         {
@@ -264,7 +294,7 @@ public partial class Kuzua
         if (order == "move")
         {
             if (!position.IsFinite() || !new Rect2(Vector2.Zero, MapSize).HasPoint(position)) return;
-            if (Gap(LargeWorld?Access(position):SafeGoal(position, HasPass(owner)),position) > 2)
+            if (Observes(owner,position) && Gap(LargeWorld?Access(position):SafeGoal(position, HasPass(owner)),position) > 2)
                 NotifyShipment(owner, TerrainAt(position) == GroundKind.Peak ? LargeWorld?"Нужен тоннель":"Для прохода нужна инструментальная" : "Отряд остановится у берега", Cue.Blocked);
             _raidTargets.RemoveAll(target => workers.Contains(target.Worker));
             int slot = 0;
@@ -284,6 +314,11 @@ public partial class Kuzua
             if (_peer != null && !Observes(owner, position))
             {
                 NotifyShipment(owner, "Для строительства нужен обзор этой местности", Cue.Blocked);
+                return;
+            }
+            if (LandmarkIssue(owner,(SiteType)a) is { } denied)
+            {
+                NotifyShipment(owner,denied,Cue.Blocked);
                 return;
             }
             if (MissingBuilding(owner,(SiteType)a) is { } dependency)
@@ -377,10 +412,12 @@ public partial class Kuzua
 
     private static void ResetOrders(Worker worker)
     {
+        LeaveMine(worker);
         worker.Structure = null;
         worker.Source = worker.Destination = null;
         worker.MoveTarget = null;
         worker.Enemy = null;
+        worker.DefenceLeft = 0;
         worker.ReturnPoint = null;
         worker.Stance = Stance.Normal;
         worker.Escort = null;
@@ -400,44 +437,36 @@ public partial class Kuzua
             if (cargo.Patrol) continue;
             if (cargo.Home>=0) { TickShip(i,cargo,delta); continue; }
             var destination = _sites[cargo.Target];
-            if(cargo.Processing && !cargo.Returning && destination.Ready && destination.Owner==cargo.Partner)
-            {
-                if(FreeStock(destination,cargo.TollGood)<cargo.TollCount) continue;
-                destination.Stock[cargo.TollGood]-=cargo.TollCount;
-                ReplaceCart(i,cargo with {Processing=false,Returning=true,Waiting=false,Target=cargo.Origin,
-                    Good=cargo.TollGood,Amount=cargo.TollCount,Load=SingleLoad(cargo.TollGood,cargo.TollCount)});
-                NotifyShipment(cargo.Owner,"Продукция готова · караван едет домой",Cue.Delivery);
-                continue;
-            }
             if (!destination.Ready && cargo.Origin>=0 && !cargo.Returning)
             {
-                var retreat=cargo with { Returning=true,Target=cargo.Origin,Price=0,Waiting=false,Via=null,Reserve=null,Processing=false };
+                var retreat=cargo with { Returning=true,Target=cargo.Origin,Waiting=false,Via=null };
                 _shipments[i]=retreat;
                 foreach (var guard in _workers.Where(w=>ReferenceEquals(w.Escort,cargo))) guard.Escort=retreat;
                 _raidTargets.RemoveAll(x=>ReferenceEquals(x.Target,cargo));
                 NotifyShipment(cargo.Owner,"Склад разрушен · караван возвращается с грузом",Cue.Blocked);
                 continue;
             }
+            var escorts = _workers.Where(w => w.Health > 0 && ReferenceEquals(w.Escort, cargo)).ToArray();
             var goal=Access(cargo.Via?.Vector??destination.Position);
-            var position=cargo.Waiting?PositionOf(cargo):Travel(PositionOf(cargo),goal,CaravanSpeed*(float)delta,cargo.Owner);
+            var position=cargo.Waiting?PositionOf(cargo):Travel(PositionOf(cargo),goal,CartSpeed(cargo,escorts)*(float)delta,cargo.Owner);
             bool stuck=position==PositionOf(cargo) && Gap(position,goal)>1 && cargo.Origin>=0;
             if(stuck && !cargo.Waiting) NotifyShipment(cargo.Owner,"Путь закрыт. Выберите караван и укажите объезд правой кнопкой.",Cue.Blocked);
             bool arrived = cargo.Via==null && Gap(position,goal)<1;
             var interceptors = _raidTargets.Where(x => ReferenceEquals(x.Target, cargo) && x.Worker.Health > 0).ToArray();
-            var escorts = _workers.Where(w => w.Health > 0 && ReferenceEquals(w.Escort, cargo)).ToArray();
             foreach (var (worker, _) in interceptors.Where(item => item.Worker.Job == UnitJob.Laborer))
             {
-                worker.Position = Travel(worker.Position, position, 112 * (float)delta, worker.Owner);
+                worker.Position = Travel(worker.Position, position, Units[worker.Job].Speed * (float)delta, worker.Owner);
                 worker.Status = "Перехватывает караван";
             }
             var robber = interceptors.Select(x => x.Worker).FirstOrDefault(w => w.Job == UnitJob.Laborer && Gap(w.Position, position) < 14 && w.Amount == 0
-                && !escorts.Any(guard => Gap(guard.Position, position) < 55));
+                && !escorts.Any(guard => !guard.Aboard && Gap(guard.Position, position) <= Math.Max(55,Units[guard.Job].Range)));
             if (robber != null && cargo.Amount>0)
             {
                 var refuge = _sites.Where(s => s.Owner == robber.Owner && s.Ready && s.Type == SiteType.Warehouse)
                     .MinBy(s => GapSquared(s.Position, position));
                 if (refuge != null)
                 {
+                    RegisterAmbush(cargo);
                     robber.Cargo = cargo.Good;
                     robber.Amount = cargo.Amount;
                     var loot=LoadOf(cargo);
@@ -451,7 +480,7 @@ public partial class Kuzua
                     _raidTargets.RemoveAll(x => ReferenceEquals(x.Target, cargo));
                     foreach (var (worker, _) in interceptors)
                         if (worker != robber && worker.Job == UnitJob.Laborer) worker.Status = "Без приказа";
-                    if (cargo.Partner>0) NotifyShipment(cargo.Partner,"Караван ограблен · обмен прерван",Cue.Raid);
+                    if (cargo.Partner>0) NotifyShipment(cargo.Partner,"Караван ограблен · груз потерян",Cue.Raid);
                     NotifyShipment(cargo.Owner, "Ваш караван ограблен", Cue.Raid);
                     NotifyShipment(robber.Owner, $"Перехвачен груз: {Goods[cargo.Good]} ×{cargo.Amount}", Cue.Delivery);
                     continue;
@@ -460,23 +489,17 @@ public partial class Kuzua
             int delivered = arrived && destination.Ready ? cargo.Amount : 0;
             if (delivered>0) Transfer(destination,LoadOf(cargo),1);
             _raidTargets.RemoveAll(x => ReferenceEquals(x.Target, cargo));
-            if(arrived && destination.Ready && cargo.TollGood>=0 && !cargo.Returning)
-            {
-                ReplaceCart(i,cargo with {Processing=true,Amount=0,Load=SingleLoad(cargo.Good,0),Via=null,X=position.X,Y=position.Y});
-                NotifyShipment(cargo.Partner,$"Сырьё получено · доставьте на склад {Goods[cargo.TollGood]} ×{cargo.TollCount}",Cue.Delivery);
-                NotifyShipment(cargo.Owner,"Сырьё доставлено · караван ждёт переработки",Cue.Delivery);
-                continue;
-            }
             if (arrived && destination.Ready && cargo.Origin>=0 && !cargo.Returning)
             {
-                Transfer(destination,Held(cargo),-1);
-                var back = cargo with { Returning=true,Via=null,Waiting=false,Target=cargo.Origin,Good=cargo.Want,Amount=cargo.Price,Load=Held(cargo),Reserve=null,X=position.X,Y=position.Y };
-                _shipments[i]=back;
-                foreach (var guard in escorts) guard.Escort=back;
-                foreach (var item in interceptors) _raidTargets.Add((item.Worker,back));
-                NotifyShipment(cargo.Owner,cargo.Owner==cargo.Partner ? "Груз доставлен на свой склад" : cargo.Gift ? "Подарок доставлен" : cargo.Price==0 ? $"{PartyName(cargo.Partner)} вас обманул · караван пуст" :
-                    $"На обратном пути · {ListGoods(Held(cargo))}",cargo.Price==0 && !cargo.Gift ? Cue.Raid : Cue.Delivery);
-                if(cargo.Owner!=cargo.Partner) NotifyShipment(cargo.Partner,$"Получено · {ListGoods(LoadOf(cargo))}",Cue.Delivery);
+                RegisterDelivery(cargo);
+                ReplaceCart(i,cargo with { Returning=true,Via=null,Waiting=false,Target=cargo.Origin,
+                    Amount=0,Load=SingleLoad(cargo.Good,0),X=position.X,Y=position.Y });
+                foreach(var (worker,_) in interceptors)
+                    if(worker.Job==UnitJob.Laborer) worker.Status="Караван разгружен";
+                NotifyShipment(cargo.Owner,cargo.Partner==cargo.Owner?"Доставлено на свой склад":
+                    $"Доставлено · {PartyName(cargo.Partner)} · {ListGoods(LoadOf(cargo))}",Cue.Delivery);
+                if(cargo.Owner!=cargo.Partner)
+                    NotifyShipment(cargo.Partner,$"От {PartyName(cargo.Owner)} · {ListGoods(LoadOf(cargo))}",Cue.Delivery);
             }
             else if (arrived && destination.Ready)
             {
@@ -516,188 +539,6 @@ public partial class Kuzua
             GD.Print($"KUZUA: seat={LocalOwner}, cargoCue={(Cue)cue}");
     }
 
-    private void TradeWindow()
-    {
-        var stores = _sites.Select((site, id) => (site, id)).Where(x =>
-            FogActive && IsAuthority ? SiteIntel(LocalOwner, x.id) is { Type: (int)SiteType.Warehouse, Ready: true }
-            : x.site.Ready && x.site.Type == SiteType.Warehouse && LocalKnowledge(x.site) != SiteKnowledge.Hidden).ToArray();
-        var from=new OptionButton();
-        var to=new OptionButton();
-        foreach (var (site,id) in stores)
-        {
-            string label=$"{site.Position.X:0}, {site.Position.Y:0}";
-            if (site.Owner==LocalOwner) from.AddItem("Склад · "+label,id);
-            else to.AddItem(PartyName(site.Owner)+" · "+label,id);
-        }
-        foreach(var (site,id) in stores.Where(item=>item.site.Owner==LocalOwner))
-            to.AddItem($"Свой склад · {site.Position.X:0}, {site.Position.Y:0}",id);
-        if (from.ItemCount==0) { from.Free();to.Free(); _network.Text="Нужен действующий склад"; return; }
-        var dialog=new AcceptDialog { Title="Рынок", OkButtonText="Закрыть" };
-        void Close() { dialog.Hide(); dialog.QueueFree(); }
-        dialog.Canceled+=Close;
-        dialog.Confirmed+=Close;
-        var tabs=new TabContainer { CustomMinimumSize=new Vector2(730,Math.Clamp(Size.Y-205,310,485)) };
-        var surface=new StyleBoxFlat {BgColor=new Color("#192925"),ContentMarginLeft=12,ContentMarginRight=12,ContentMarginTop=10,ContentMarginBottom=10};
-        surface.SetCornerRadiusAll(6);
-        tabs.AddThemeStyleboxOverride("panel",surface);
-        tabs.AddThemeStyleboxOverride("tab_selected",new StyleBoxFlat {BgColor=new Color("#34554b"),ContentMarginLeft=16,ContentMarginRight=16,ContentMarginTop=8,ContentMarginBottom=8});
-        var trade=Ui.V(10);
-        trade.Name="Обмен";
-        tabs.AddChild(trade);
-        var give=new int[Goods.Length*2];
-        var status=Ui.Wrap("",695);
-        status.MaxLinesVisible=2;
-        var publicOffer=new CheckButton { Text="На доску объявлений" };
-        var toll=new CheckButton { Text="Объявление о переработке сырья" };
-        var send=Ui.Btn("Предложить обмен",()=>{
-            if (_lobbyWaiting) return;
-            string order=toll.ButtonPressed?"toll":publicOffer.ButtonPressed?"listing":"basket";
-            if (IsAuthority) ApplyOrder(LocalOwner,order,from.GetSelectedId(),to.GetSelectedId(),Vector2.Zero,0,give);
-            else RpcId(1,nameof(ReceiveOrder),order,from.GetSelectedId(),to.GetSelectedId(),Vector2.Zero,0,give);
-            Close();
-        });
-        var left=Ui.V(4);
-        var right=Ui.V(4);
-        Control Column(string heading, OptionButton selector,VBoxContainer rows)
-        {
-            var list=new ScrollContainer { HorizontalScrollMode=ScrollContainer.ScrollMode.Disabled, SizeFlagsVertical=SizeFlags.ExpandFill };
-            rows.SizeFlagsHorizontal=SizeFlags.ExpandFill;
-            list.AddChild(rows);
-            var column=Ui.V(5,Ui.Lbl(heading,16,Ui.Gold,true),selector,list);
-            column.SizeFlagsHorizontal=SizeFlags.ExpandFill;
-            return column;
-        }
-        var columns=Ui.H(12,Column("Отдаю",from,left),new VSeparator(),Column("Получаю",to,right));
-        columns.SizeFlagsVertical=SizeFlags.ExpandFill;
-        trade.AddChild(columns);
-        var advanceOrder=new CheckButton { Text="Заказать будущий товар" };
-        trade.AddChild(advanceOrder);
-        trade.AddChild(publicOffer);
-        trade.AddChild(toll);
-        trade.AddChild(status);
-        trade.AddChild(send);
-        void UpdateTrade()
-        {
-            bool gift=!give.Skip(Goods.Length).Any(v=>v>0);
-            bool conflict=Enumerable.Range(0,Goods.Length).Any(i=>give[i]>0 && give[i+Goods.Length]>0);
-            if(publicOffer.ButtonPressed || toll.ButtonPressed)
-            {
-                send.Disabled=gift || conflict || !give.Take(Goods.Length).Any(v=>v>0) || !HasMarket(LocalOwner);
-                send.Text="Опубликовать";
-                status.Text=toll.ButtonPressed?"Слева готовый товар. Справа сырьё и плата. Караван сначала привезёт сырьё.":
-                    "Любая контактная держава может принять объявление по этой цене.";
-                return;
-            }
-            bool domestic=to.Selected>=0 && _sites[to.GetSelectedId()].Owner==LocalOwner;
-            bool same=domestic && from.GetSelectedId()==to.GetSelectedId();
-            send.Disabled=conflict || !give.Take(Goods.Length).Any(v=>v>0) || to.Selected<0 ||
-                same || (domestic ? !gift : !HasMarket(LocalOwner));
-            send.Text=domestic ? "Перевезти" : gift ? "Подарить" : "Предложить обмен";
-            status.Text=same ? "Выберите другой склад" :
-                !domestic && !HasMarket(LocalOwner)?"Постройте рынок для отправки караванов." :
-                to.Selected<0 ? "Нет доступного партнёра" : conflict ? "Укажите товар только с одной стороны." :
-                $"В одну сторону ≈ {Math.Ceiling(ShipmentDuration(_sites[from.GetSelectedId()].Position,_sites[to.GetSelectedId()].Position))} с";
-        }
-        void Line(VBoxContainer rows,int g,bool mine)
-        {
-            var depot=_sites[from.GetSelectedId()];
-            int index=mine?g:g+Goods.Length;
-            int limit=mine?(toll.ButtonPressed?Capacity:FreeStock(depot,g)):MaxCargo;
-            var edit=new LineEdit { Text="0", SelectAllOnFocus=true, Alignment=HorizontalAlignment.Right, MaxLength=7,
-                CustomMinimumSize=new Vector2(78,32),Editable=limit>0,TooltipText=mine?"Сколько отдать":"Сколько запросить" };
-            var picture=new TextureRect {Texture=GoodsPicture(g),StretchMode=TextureRect.StretchModeEnum.KeepCentered};
-            var name=Ui.Lbl(Goods[g],13);
-            name.SizeFlagsHorizontal=SizeFlags.ExpandFill;
-            name.TextOverrunBehavior=TextServer.OverrunBehavior.TrimEllipsis;
-            name.TooltipText=Goods[g];
-            var number=Ui.Lbl(mine && !toll.ButtonPressed?(limit==depot.Stock[g]?limit.ToString():$"{limit}/{depot.Stock[g]}"):"",14,Ui.Gold,true);
-            number.TooltipText="Свободно / всего";
-            var line=Ui.H(6,picture,name,number,edit);
-            var panel=new PanelContainer();
-            panel.AddChild(line);
-            rows.AddChild(panel);
-            var style=new StyleBoxFlat {ContentMarginLeft=8,ContentMarginRight=5,ContentMarginTop=4,ContentMarginBottom=4};
-            style.SetCornerRadiusAll(6);
-            panel.AddThemeStyleboxOverride("panel",style);
-            void Change(string value)
-            {
-                int n=int.TryParse(value,out var typed)?Math.Clamp(typed,0,limit):0;
-                if (value!="" && value!=n.ToString()) { edit.Text=n.ToString(); edit.CaretColumn=edit.Text.Length; }
-                give[index]=n;
-                style.BgColor=new Color(n==0?"#243533":mine?"#66502d":"#185846");
-                style.BorderColor=new Color(mine?"#f6c36b":"#6fe4b2");
-                style.SetBorderWidthAll(n==0?0:1);
-                UpdateTrade();
-            }
-            edit.TextChanged+=Change;
-            edit.FocusExited+=()=>edit.Text=give[index].ToString();
-            Change("0");
-            if(OS.GetCmdlineUserArgs().Contains("--capture-trade") && (mine?g==0:g==1))
-            {
-                edit.Text=mine?"4":"2";
-                Change(edit.Text);
-            }
-        }
-        void Refresh()
-        {
-            Array.Clear(give);
-            foreach(var parent in new[]{left,right})
-                foreach(var child in parent.GetChildren()) {parent.RemoveChild(child);child.QueueFree();}
-            int target=to.GetSelectedId();
-            bool domestic=to.Selected>=0 && _sites[target].Owner==LocalOwner;
-            advanceOrder.Visible=!domestic && !publicOffer.ButtonPressed;
-            int mask=to.Selected<0?0:IsAuthority?StockMask(_sites[target]):_marketGoods.GetValueOrDefault(target);
-            for(int i=0;i<Goods.Length;i++)
-            {
-                if (toll.ButtonPressed ? Recipes.Values.Any(recipe=>recipe.Output==i) : _sites[from.GetSelectedId()].Stock[i]>0) Line(left,i,true);
-                if (toll.ButtonPressed || publicOffer.ButtonPressed || !domestic && (advanceOrder.ButtonPressed || (mask&(1<<i))!=0)) Line(right,i,false);
-            }
-            UpdateTrade();
-        }
-        var deals=_offers.Where(o=>o.Public || _sites[o.To].Owner==LocalOwner || _sites[o.From].Owner==LocalOwner).ToArray();
-        if(deals.Length>0)
-        {
-            var scroll=new ScrollContainer {Name=$"Предложения ({deals.Length})"};
-            var list=Ui.V(10);
-            scroll.AddChild(list);
-            tabs.AddChild(scroll);
-            foreach(var o in deals)
-            {
-                if(o.Public)
-                {
-                    bool own=_sites[o.From].Owner==LocalOwner;
-                    list.AddChild(Ui.Card(Ui.V(6,
-                        Ui.Lbl(PartyName(_sites[o.From].Owner)+(o.Toll?" · переработка сырья":" · объявление"),16,Ui.Gold,true),
-                        Ui.Wrap(ListGoods(GoodsOut(o))+" за "+ListGoods(GoodsIn(o)),640),
-                        Ui.Btn(own?"Снять":"Принять с выбранного склада",()=>{
-                            Send(own?"withdraw":"accept",o.Id,from.GetSelectedId(),Vector2.Zero);
-                            Close();
-                        })),10));
-                    continue;
-                }
-                bool incoming=_sites[o.To].Owner==LocalOwner;
-                Button Reply(string label,string action)=>Ui.Btn(label,()=>{ Send(action,o.Id,0,Vector2.Zero);Close(); });
-                var yes=Reply("Принять","accept");
-                yes.Disabled=!HasGoods(_sites[o.To],GoodsIn(o));
-                yes.TooltipText=yes.Disabled?"Недостаточно свободного товара":"Ответный груз будет зарезервирован";
-                var actions=Ui.H(8,yes,Reply("Обмануть","deceive"),Reply("Отклонить","decline"));
-                if(!incoming){actions.Free();actions=Ui.H(8,Reply("Отозвать","withdraw"));}
-                list.AddChild(Ui.Card(Ui.V(6,Ui.Lbl(PartyName(_sites[o.From].Owner)+" → "+PartyName(_sites[o.To].Owner),16,Ui.Gold,true),
-                    Ui.Wrap("Отдаю   "+ListGoods(incoming?GoodsIn(o):GoodsOut(o)),640),
-                    Ui.Wrap("Получаю   "+ListGoods(incoming?GoodsOut(o):GoodsIn(o)),640),actions),10));
-            }
-            if(deals.Any(o=>_sites[o.To].Owner==LocalOwner)) tabs.CurrentTab=1;
-        }
-        advanceOrder.Toggled+=_=>Refresh();
-        publicOffer.Toggled+=_=>Refresh();
-        toll.Toggled+=_=>Refresh();
-        from.ItemSelected+=_=>Refresh();
-        to.ItemSelected+=_=>Refresh();
-        Refresh();
-        dialog.AddChild(tabs);
-        AddChild(dialog);
-        dialog.PopupCentered();
-    }
     private const float CaravanSpeed = 52;
 
     private double ShipmentDuration(Vector2 from, Vector2 to)
@@ -725,19 +566,17 @@ public partial class Kuzua
                 _sites.Select((_, index) => SiteIntel(peer, index)).ToArray(),
                 _workers.Select(w => WorkerFor(peer, w)).ToArray(),
                 _shipments.Where(s => s.Owner == peer || s.Partner==peer || Observes(peer, PositionOf(s)))
-                    .Select(s => s.Partner==peer ? s : s.Owner == peer ? s with { Price=0,Reserve=null } : s with { Load=null,Reserve=null,Via=null,Origin=-1,Partner=0,Price=0,Want=-1, Amount = 0, Good = 0, Passengers=null, Landing=null, Follow=0, CoursePoint=null }).ToArray(), SurveyFor(peer).Area,new(),
-                _offers.Where(o=>_sites[o.From].Owner==peer || _sites[o.To].Owner==peer ||
-                    o.Public && SiteIntel(peer,o.From)!=null).ToArray(),
-                Enumerable.Range(0,_sites.Count).Where(i=>_sites[i].Type==SiteType.Warehouse && SiteIntel(peer,i)!=null)
-                    .ToDictionary(i=>i,i=>StockMask(_sites[i])));
+                    .Select(s => s.Partner==peer || s.Owner==peer ? s : s with { Load=null,Via=null,Origin=-1,Partner=0,Amount=0,Good=0,Passengers=null,Landing=null,Follow=0,CoursePoint=null }).ToArray(), SurveyFor(peer).Area,
+                Enumerable.Range(0,_sites.Count).Where(i=>_sites[i].Type==SiteType.Warehouse &&
+                    SiteIntel(peer,i)?.Knowledge is SiteKnowledge.Seen or SiteKnowledge.Remembered)
+                    .ToDictionary(i=>i,i=>SiteIntel(peer,i)!.GoodsMask), _races, CouncilView(peer), LinkView(peer));
             using var bytes = new MemoryStream();
             using (var compressor = new BrotliStream(bytes, CompressionLevel.Fastest, leaveOpen: true))
                 JsonSerializer.Serialize(compressor, snapshot);
-            RpcId(connection.Key, nameof(ReceiveWorld), bytes.ToArray());
+            SendWorld(connection.Key, bytes.ToArray());
         }
     }
 
-    [Rpc(MultiplayerApi.RpcMode.Authority, TransferMode = MultiplayerPeer.TransferModeEnum.UnreliableOrdered)]
     private void ReceiveWorld(byte[] data)
     {
         if (IsAuthority || _lobbyWaiting) return;
@@ -745,18 +584,44 @@ public partial class Kuzua
         using var decompressor = new BrotliStream(bytes, CompressionMode.Decompress);
         if (JsonSerializer.Deserialize<Snapshot>(decompressor) is not { } world) return;
         _clientSeat = world.Seat;
-        if (_map != world.Map)
+        _races = world.Races;
+        _council = world.Summit;
+        _links.Clear();
+        _links.AddRange(world.Pacts);
+        bool reset = !_initialNetworkView || _map != world.Map;
+        if (reset)
         {
+            // A new session owns its own indices. Never recycle local buildings or
+            // orders into the unknown slots of a different player's fog of war.
             _map = world.Map;
-            ResetTerrain();
+            ResetVisibility();
+            _sites.Clear();
+            _workers.Clear();
+            _groups.Clear();
+            _selectedSite = null;
+            _selected.Clear();
+            _selectedShipment = 0;
+            _alert = null;
+            foreach (var model in _people.Values) model.Root.QueueFree();
+            _people.Clear();
         }
         for (int i = 0; i < world.Sites.Length; i++)
         {
             var item = world.Sites[i];
             if (item == null)
             {
-                if (i == _sites.Count) _sites.Add(new Site(SiteType.Forest, Vector2.Zero, false) { Owner = 0 });
-                _sites[i].Knowledge = SiteKnowledge.Hidden;
+                var hidden = i < _sites.Count && _sites[i].Knowledge == SiteKnowledge.Hidden;
+                if (!hidden)
+                {
+                    var unseen = new Site(SiteType.Forest, Vector2.Zero, false)
+                        { Owner = 0, Remaining = 0, Knowledge = SiteKnowledge.Hidden };
+                    if (i == _sites.Count) _sites.Add(unseen);
+                    else
+                    {
+                        if (_siteModels.Remove(_sites[i], out var stale)) stale.Node.QueueFree();
+                        _sites[i] = unseen;
+                    }
+                }
                 continue;
             }
             if (i == _sites.Count) _sites.Add(new Site((SiteType)item.Type, new Vector2(item.X, item.Y)));
@@ -785,6 +650,7 @@ public partial class Kuzua
             site.Boats = item.Boats;
             site.BoatLeft = item.BoatLeft;
             site.Yard=item.Yard;site.Open=item.Open;site.Active=item.Active;
+            site.ObservedMiners = item.Miners;
             Array.Clear(site.Stock);
             item.Stock.CopyTo(site.Stock, 0);
         }
@@ -805,18 +671,19 @@ public partial class Kuzua
             worker.Health = item.Health;
             worker.Aboard = item.Aboard;
             worker.ObservedAction = item.Action;
+            worker.Work = item.DigTime;
             worker.Source=item.Owner==LocalOwner && item.SupplyFrom>=0 && item.SupplyFrom<_sites.Count ? _sites[item.SupplyFrom] : null;
             worker.Destination=item.Owner==LocalOwner && item.SupplyTo>=0 && item.SupplyTo<_sites.Count ? _sites[item.SupplyTo] : null;
         }
         _shipments.Clear();
         _shipments.AddRange(world.Shipments);
         _marketGoods=world.Market;
-        _offers.Clear();
-        _offers.AddRange(world.Offers);
-        if (!_initialNetworkView && _sites.FirstOrDefault(s => s.Owner == LocalOwner && s.Type == SiteType.Warehouse) is { } home)
+        if (reset)
         {
-            _focus = home.Position;
+            _warehouse = _sites.First(s => s.Owner == LocalOwner && s.Type == SiteType.Warehouse);
+            _focus = _warehouse.Position;
             _initialNetworkView = true;
+            ResetTerrain();
         }
     }
 }

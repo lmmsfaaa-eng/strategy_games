@@ -104,24 +104,44 @@ public partial class Kuzua
             worker.Position = MapPosition(canonical);
         }
         _map = map;
-        _sites[1].Remaining=LargeWorld?144:440;
-        _sites[2].Remaining=LargeWorld?102:380;
+        // The four compact maps only have two woodlots for all chains,
+        // including the extra boards and charcoal for barracks II and III.
+        _sites[1].Remaining = LargeWorld ? 144 : 540;
+        _sites[2].Remaining = LargeWorld ? 102 : 460;
         _sites.RemoveRange(4, _sites.Count - 4);
         AddIndustrialDeposits();
         ResetVisibility();
         ResetTerrain();
+        UpdateSight(.1);
         _focus = _warehouse.Position;
         _network.Text = MapName(map);
     }
 
-    private bool Observes(long owner, Vector2 point) =>
-        _shipments.Any(s=>s.Patrol && s.Owner==owner && GapSquared(PositionOf(s),point)<=165*165) ||
-        _sites.Any(s => s.Owner == owner && s.Ready && GapSquared(s.Position, point) <= 160 * 160) ||
-        _workers.Any(w => !w.Aboard && w.Owner == owner && w.Health > 0 && GapSquared(w.Position, point) <=
-            (w.Job == UnitJob.Scout ? 290 * 290 : 125 * 125));
+    private int UnitVision(Worker w) => w.Job != UnitJob.Scout ? 125 : RaceOf(w.Owner) == Race.Elves ? 370 : 290;
+    private static int SiteVision(Site site) => site.Type switch
+    {
+        SiteType.Warehouse => 335, // The home clearing includes the starting wood and stone.
+        SiteType.Watchtower => TowerAt(site.Tier).Range,
+        SiteType.WatchTree => 385,
+        _ => 160
+    };
+    private static int CargoVision(Shipment s,long owner) =>
+        s.Patrol && s.Owner == owner ? 165 : s.Origin >= 0 && (s.Owner == owner || s.Partner == owner) ? 125 : 0;
+
+    private bool Observes(long owner, Vector2 point)
+    {
+        foreach (var s in _sites)
+            if (s.Owner == owner && s.Ready && InView(s.Position,SiteVision(s))) return true;
+        foreach (var w in _workers)
+            if (w.Owner == owner && !w.Aboard && w.Health > 0 && InView(w.Position,UnitVision(w))) return true;
+        foreach (var cart in _shipments)
+            if (CargoVision(cart,owner) is int radius && radius > 0 && InView(PositionOf(cart),radius)) return true;
+        return false;
+        bool InView(Vector2 from,int radius) => GapSquared(from,point) <= radius*radius;
+    }
 
     private bool VisibleToLocal(Worker worker) =>
-        !worker.Aboard && worker.Health > 0 && (worker.Owner == LocalOwner || (!IsAuthority ? worker.Owner > 0 : Observes(LocalOwner, worker.Position)));
+        !AwaitingWorld && !worker.Aboard && worker.Health > 0 && (worker.Owner == LocalOwner || (!IsAuthority ? worker.Owner > 0 : Observes(LocalOwner, worker.Position)));
 
     private MapWorker WorkerFor(long owner, Worker worker)
     {
@@ -131,7 +151,8 @@ public partial class Kuzua
             worker.Owner == owner ? worker.Status : "", worker.Owner == owner ? worker.Amount : worker.Amount > 0 ? 1 : 0,
             worker.Owner == owner ? worker.Cargo : -1, worker.Job, worker.Health, WorkPose(worker),worker.Aboard,
             worker.Owner==owner && worker.Source is { } source ? _sites.IndexOf(source) : -1,
-            worker.Owner==owner && worker.Destination is { } target ? _sites.IndexOf(target) : -1);
+            worker.Owner==owner && worker.Destination is { } target ? _sites.IndexOf(target) : -1,
+            worker.Owner==owner && worker.Source is { } mine && IsMine(mine.Type) ? worker.Work : 0);
     }
 
     private void VerifyMapsAndFog()
@@ -145,6 +166,7 @@ public partial class Kuzua
         bool hidden = obscured.Owner == 0 && obscured.Health == 0 && obscured.X == 0;
         _workers.Remove(scout);
         var start = _warehouse.Position;
+        ChooseMap(MapKind.Valley);
         bool dry = TerrainAt(new Vector2(900, 550)) == GroundKind.Barren;
         ChooseMap(MapKind.Tundra);
         bool cold = _warehouse.Position.X == 1200 - start.X && TravelSpeed(new Vector2(600, 185)) < 1;

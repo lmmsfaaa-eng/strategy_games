@@ -48,9 +48,9 @@ public partial class Kuzua
                 {
                     var item=components[i];
                     if(sent[i] || item.Depot.Stock[item.Good]<item.Count) continue;
-                    var basket=new int[Goods.Length*2];
+                    var basket=new int[Goods.Length];
                     basket[item.Good]=item.Count;
-                    ApplyOrder(item.Depot.Owner,"basket",_sites.IndexOf(item.Depot),0,Vector2.Zero,0,basket);
+                    ApplyOrder(item.Depot.Owner,"dispatch",_sites.IndexOf(item.Depot),0,Vector2.Zero,0,basket);
                     sent[i]=item.Depot.Stock[item.Good]==0;
                 }
             }

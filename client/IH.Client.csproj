@@ -8,6 +8,8 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../src/IH.Shared/IH.Shared.csproj" />
+    <EmbeddedResource Include="data/council.json" LogicalName="Kuzua.Council" />
+    <EmbeddedResource Include="data/strategies.json" LogicalName="Kuzua.Strategies" />
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="Steamworks.NET" Version="2024.8.0" />

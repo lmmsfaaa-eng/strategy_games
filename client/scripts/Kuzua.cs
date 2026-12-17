@@ -9,7 +9,8 @@ public partial class Kuzua : Control
 {
     private enum SiteType { Forest, Quarry, Warehouse, Workshop, IronMine, CoalMine, NickelMine,
         Kiln, Foundry, AlloyWorks, Toolworks, MachineWorks, ArmorWorks, EngineWorks,
-        Assembly, Brickworks, Fuelworks, Farm, Barracks, Watchtower, Port, Market, Wall, Gate, Tunnel }
+        Assembly, Brickworks, Fuelworks, Farm, Barracks, Watchtower, Port, Market, Wall, Gate, Tunnel,
+        ClanForge, CaravanInn, WatchTree }
     private sealed class Site(SiteType type, Vector2 position, bool ready = true)
     {
         public readonly SiteType Type = type;
@@ -20,9 +21,10 @@ public partial class Kuzua : Control
         public double Progress;
         public Vector2? Rally;
         public readonly List<UnitJob> Recruits = new();
+        public readonly List<Worker> Miners = new();
         public double TrainingTime;
         public int Tier = 1;
-        public int Yard;
+        public int Yard, ObservedMiners;
         public bool Open,Active;
         public double UpgradeLeft;
         public int Course, Studies;
@@ -39,6 +41,7 @@ public partial class Kuzua : Control
         public Vector2 Position = position;
         public Site? Source, Destination, Structure;
         public int Cargo = -1, Amount;
+        public int LocalSlot = -1;
         public int[]? Loot;
         public double Work;
         public bool Building;
@@ -49,7 +52,7 @@ public partial class Kuzua : Control
         public bool Aboard;
         public Worker? Enemy;
         public Shipment? Escort;
-        public double AttackCooldown;
+        public double AttackCooldown, DefenceLeft;
         public PawnAction ObservedAction;
         public string Status = "Без приказа";
         public long Owner = 1;
@@ -77,6 +80,8 @@ public partial class Kuzua : Control
         Theme = Ui.BuildTheme();
         SetupScene();
         SetupFogOverlay();
+        GetWindow().FocusExited += ResetMouseCamera;
+        GetWindow().MouseExited += ResetMouseCamera;
         SetupAudio();
         _warehouse = new Site(SiteType.Warehouse, new Vector2(520, 360));
         _sites.Add(_warehouse);
@@ -88,6 +93,7 @@ public partial class Kuzua : Control
         AddIndustrialDeposits();
         for (int i = 0; i < 6; i++) _workers.Add(new Worker(new Vector2(445 + i * 30, 435)));
         _freshWorld = CaptureParty();
+        UpdateSight(.1);
         var panel = new PanelContainer();
         _hud = panel;
         panel.SetAnchorsAndOffsetsPreset(LayoutPreset.TopWide);
@@ -115,24 +121,32 @@ public partial class Kuzua : Control
         maps.Hide();
         BuildSummary(layout);
         _population = Ui.Lbl("",15,Ui.Gold,true);
-        _population.TooltipText = "Жители и очередь найма · каждая ферма даёт ещё 6 мест";
         row.AddChild(_population);
         _constructionMenu = Ui.Btn("Строительство", () => OpenCatalog(false));
         _enlistMenu = Ui.Btn("Набор отрядов", () => OpenCatalog(true));
+        _enlistMenu.FocusMode = FocusModeEnum.All;
         row.AddChild(Ui.Spacer());
         _notice = Ui.Btn("Рабочие", FocusIdleWorker, "Выбрать рабочего, который ждёт приказа или материалов");
-        row.AddChild(Ui.Btn("Рынок",TradeWindow,"Обмениваться товарами и принимать предложения"));
+        SetupCouncilUi(row);
         row.AddChild(_notice);
         SetupJournal(row);
         SetupCommands(_constructionMenu, _enlistMenu);
         foreach (string arg in OS.GetCmdlineUserArgs())
         {
             if (arg is not ("--capture-buildings" or "--capture-troops")) continue;
+            if (arg == "--capture-troops") PrepareRecruitPreview();
             GetTree().CreateTimer(.5).Timeout += () => OpenCatalog(arg == "--capture-troops");
             GetTree().CreateTimer(2).Timeout += () => CaptureScreen("Kuzua-" + arg[10..] + ".png");
         }
         SetupFrontEnd();
         SetupLobby();
+        SetupGarrisonChecks();
+        SetupDiplomacyCaptures();
+        if (OS.GetCmdlineUserArgs().Contains("--capture-races"))
+        {
+            ChoosePeople();
+            GetTree().CreateTimer(2).Timeout += () => CaptureScreen("Kuzua-races.png");
+        }
         if (OS.GetCmdlineUserArgs().Contains("--verify-fleet") || OS.GetCmdlineUserArgs().Contains("--capture-fleet"))
             GetTree().CreateTimer(.25).Timeout += ()=>VerifyFleet(OS.GetCmdlineUserArgs().Contains("--capture-fleet"));
         if (OS.GetCmdlineUserArgs().Contains("--verify-landing"))
@@ -210,7 +224,13 @@ public partial class Kuzua : Control
         if (OS.GetCmdlineUserArgs().Contains("--capture-journal")) CaptureJournal();
         if (OS.GetCmdlineUserArgs().Contains("--capture-trade"))
         {
-            for (int owner = 2; owner <= 3; owner++) AddBase(owner);
+            for (int owner=2;owner<=3;owner++)
+            {
+                AddBase(owner);
+                _sites.Add(new Site(SiteType.Market,Starts[owner-2]+new Vector2(124,98)){Owner=owner});
+            }
+            RegisterDelivery(new Shipment(1,0,1,8,0,0,Origin:0,Partner:2));
+            RegisterDelivery(new Shipment(2,0,2,3,0,0,Origin:0,Partner:1));
             _sites.Add(new Site(SiteType.Market,new Vector2(640,390)));
             _warehouse.Stock[2]=16;_warehouse.Stock[3]=5;_warehouse.Stock[7]=13;
             GetTree().CreateTimer(.6).Timeout += TradeWindow;
@@ -247,7 +267,6 @@ public partial class Kuzua : Control
             VerifyVision();
         if (OS.GetCmdlineUserArgs().Contains("--capture-vision"))
         {
-            _fogPreview = true;
             var scout = new Worker(new Vector2(815, 285)) { Job = UnitJob.Scout, Health = 52 };
             _workers.Add(scout);
             RefreshSurvey(1);
@@ -285,7 +304,25 @@ public partial class Kuzua : Control
 
     public override void _Input(InputEvent input)
     {
-        if (_catalog != null && input is InputEventKey or InputEventMouseButton { ButtonIndex: MouseButton.Right })
+        if (_councilSheet!=null)
+        {
+            if (input is InputEventKey { Keycode:Key.Escape, Pressed:true } or
+                InputEventMouseButton { ButtonIndex:MouseButton.Right, Pressed:true })
+            {
+                CloseCouncil();
+                GetViewport().SetInputAsHandled();
+            }
+            return;
+        }
+        if (_raceScreen!=null && input is InputEventKey { Keycode:Key.Escape, Pressed:true, Echo:false } &&
+            !GetChildren().OfType<Window>().Any(w=>w.Visible))
+        {
+            CloseRaceMenu();
+            GetViewport().SetInputAsHandled();
+            return;
+        }
+        if (CameraPointer(input)) { GetViewport().SetInputAsHandled(); return; }
+        if (_catalog != null && input is InputEventKey { Keycode: Key.Escape } or InputEventMouseButton { ButtonIndex: MouseButton.Right })
         {
             if (input is InputEventKey { Keycode: Key.Escape, Pressed:true } or InputEventMouseButton { Pressed:true }) CloseCatalog();
             GetViewport().SetInputAsHandled();
@@ -305,7 +342,7 @@ public partial class Kuzua : Control
 
     public override void _UnhandledInput(InputEvent input)
     {
-        if (_catalog != null || _frontMenu?.Visible == true || _lobbyPanel?.Visible == true) return;
+        if (_councilSheet!=null || _catalog != null || _frontMenu?.Visible == true || _lobbyPanel?.Visible == true) return;
         if (JournalInput(input)) { GetViewport().SetInputAsHandled(); return; }
         if (TacticalKey(input)) return;
         if (HandleGroups(input)) { ClearTargetMode(); return; }
@@ -315,13 +352,15 @@ public partial class Kuzua : Control
             _drag = null;
             return;
         }
-        if (input is InputEventMouseMotion motion && Input.IsMouseButtonPressed(MouseButton.Middle))
-        {
-            _orbit-=motion.Relative.X*.008f;
-            return;
-        }
         if (input is not InputEventMouseButton mouse) return;
         var pointer = CanvasPosition(mouse);
+        if (mouse.ButtonIndex == MouseButton.Middle && mouse.Pressed && CameraAvailable)
+        {
+            _panPointer = pointer;
+            _drag = null;
+            GetViewport().SetInputAsHandled();
+            return;
+        }
         if (mouse.Pressed && MiniMapBounds().HasPoint(pointer) && mouse.ButtonIndex is MouseButton.Left or MouseButton.Right)
         {
             var bounds = MiniMapBounds();
@@ -363,7 +402,7 @@ public partial class Kuzua : Control
                 if (site == null) return;
                 if (_routeSource == null)
                 {
-                    if (site.Ready && (site.Owner == LocalOwner || ExtractedGood(site.Type) >= 0)) _routeSource = site;
+                    if (KnownSite(site).Ready && (site.Owner == LocalOwner || ExtractedGood(site.Type) >= 0)) _routeSource = site;
                     else PresentNotice("Выберите месторождение или готовое своё здание", Cue.Blocked);
                 }
                 else if (RouteIssue(LocalOwner, _routeSource, site) is { } issue)
@@ -405,6 +444,15 @@ public partial class Kuzua : Control
                 return;
             }
         }
+        // A remembered target is a destination for another look. Branching
+        // on its live readiness would disclose a siege through the fog.
+        if(site!=null && site.Owner!=LocalOwner && ExtractedGood(site.Type)<0 &&
+            LocalKnowledge(site)==SiteKnowledge.Remembered)
+        {
+            Send("move",0,0,site.Position);
+            ShowOrderMarker(site.Position);
+            return;
+        }
         if (site is { Ready:true } && ExtractedGood(site.Type)<0 &&
             (site.Owner != LocalOwner ? HasSoldiers : site.Wear > 0 && _selected.Any(w => w.Job == UnitJob.Laborer && (w.Amount == 0 || w.Cargo == 0))))
         {
@@ -429,7 +477,7 @@ public partial class Kuzua : Control
         if (store == null && site.Owner == LocalOwner && site.Type == SiteType.Warehouse && !site.Ready)
         {
             var missing = ConstructionMaterials(site.Type).FirstOrDefault(c => site.Stock[c.Good] < c.Count);
-            var deposit = _sites.Where(s => ExtractedGood(s.Type) == missing.Good && s.Remaining > 0 && SiteIsOnMap(s))
+            var deposit = _sites.Where(s => ExtractedGood(s.Type) == missing.Good && SiteIsOnMap(s) && !KnownDepleted(s))
                 .MinBy(s => GapSquared(s.Position,site.Position));
             if (deposit != null) Order(deposit,site);
             else PresentNotice("Найдите сырьё для восстановления склада",Cue.Blocked);
@@ -459,27 +507,41 @@ public partial class Kuzua : Control
             }
         }
         SyncWorld(delta);
-        if(_selectedSite is {Type:SiteType.Forest, Remaining:<=0}) _selectedSite=null;
-        if(_routeSource is {Type:SiteType.Forest, Remaining:<=0}) ClearTargetMode();
+        UpdateSight(delta);
+        if (_selectedSite is { } selected && (!SiteIsOnMap(selected) || KnownDepleted(selected))) _selectedSite = null;
+        if (_routeSource is { } route && (!SiteIsOnMap(route) || KnownDepleted(route))) ClearTargetMode();
         UpdateCommands(delta);
         UpdateScene(delta);
-        UpdateFog(delta);
+        UpdateFog();
         UpdateFrontEnd();
         UpdateNotices(delta);
         UpdateJournal();
+        UpdateCouncilUi(delta);
         QueueRedraw();
     }
 
     private void Simulate(double delta)
     {
         PrepareRoutes();
-        RefillOre(delta);
+        TickCouncil(delta);
+        if (_neighbors!=null) TickNeighbors(delta);
+        // Apply upgrades before an attacker can act. Built defenses keep their
+        // masonry even when a warehouse is destroyed.
+        foreach (var tower in _sites)
+            if (tower is { Type:SiteType.Watchtower, Ready:true, Tier:<3 })
+                tower.Tier = Math.Max(tower.Tier,BaseStage(tower.Owner));
+        _collectFighterStrikes=true;
         for (int index = 0; index < _workers.Count; index++)
         {
             var worker = _workers[index];
             if (worker.Health > 0 && !worker.Aboard)
             {
                 var before=worker.Position;
+                if (worker.Job == UnitJob.Laborer && DefendingBuilder(worker,delta))
+                {
+                    Separate(worker,before);
+                    continue;
+                }
                 if (worker.Structure is { } target)
                 {
                     if (worker.Job == UnitJob.Laborer) TickRepair(worker,target,delta);
@@ -490,6 +552,12 @@ public partial class Kuzua : Control
                 Separate(worker,before);
             }
         }
+        _collectFighterStrikes=false;
+        // A fighter killed in this step still lands the shot already fired.
+        foreach(var strike in _fighterStrikes)
+            if(strike.Defender.Health>0)
+                Hurt(strike.Defender,strike.Damage,strike.Attacker.Owner,strike.Attacker);
+        _fighterStrikes.Clear();
         var plantRates=PlantRates();
         foreach (var shop in _sites)
         {
@@ -511,7 +579,7 @@ public partial class Kuzua : Control
                 if (shop.UpgradeLeft <= .000001)
                 {
                     shop.UpgradeLeft = 0;
-                    var stage = Stages[shop.Tier++];
+                    var stage = StagesFor(shop.Type)[shop.Tier++];
                     NotifyShipment(shop.Owner,$"{stage.Name} · {stage.Benefit}",Cue.Build);
                 }
                 continue;
@@ -525,49 +593,66 @@ public partial class Kuzua : Control
             recipe=ActiveRecipe(shop,recipe);
             if(!HasInputs(shop,recipe)) continue;
             var lot=ProductionLot(shop,recipe);
-            shop.Progress += delta*plantRates.GetValueOrDefault(shop.Owner,1);
+            if(shop.Progress==0 && CoalFiring.ContainsKey(shop.Type))
+                shop.Filter=recipe.Input[1].Good;
+            shop.Progress += delta * plantRates.GetValueOrDefault(shop.Owner, 1) * ShopSpeed(shop.Owner,shop.Type);
             if (shop.Progress + 0.000001 < lot.Seconds) continue;
             shop.Progress = 0;
             foreach (var input in recipe.Input) shop.Stock[input.Good] -= input.Count*lot.Units;
             shop.Stock[recipe.Output]+=lot.Units;
+            if(_league!=null) _league[shop.Owner-1].Made[recipe.Output]+=lot.Units;
         }
         TickCaravans(delta);
     }
 
     private Vector2 WorkPoint(Site site, int index)
     {
-        int slot = index % 30;
+        // Seating and recruitment order in other nations must not change
+        // which side of the workplace this carrier walks to.
+        int slot=index%30;
+        if(index>=0 && index<_workers.Count)
+        {
+            var worker=_workers[index];
+            if(worker.LocalSlot<0)
+            {
+                int local=0;
+                for(int i=0;i<index;i++) if(_workers[i].Owner==worker.Owner) local++;
+                worker.LocalSlot=local%30;
+            }
+            slot=worker.LocalSlot;
+        }
         float radius = Math.Max(41,Footprint(site)+9) + slot / 10 * 11;
         float angle = Mathf.Tau * (slot % 10) / 10 + slot / 10 * .28f;
         var requested=Wrap(site.Position+Vector2.FromAngle(angle)*radius);
-        if(site.Type==SiteType.Forest && _surfaceMap==_map && index>=0 && index<_workers.Count)
+        var goal=Access(LargeWorld?requested:SafeGoal(requested,false));
+        if(_surfaceMap!=_map || index<0 || index>=_workers.Count) return goal;
+        int area=_areas[CellOf(Access(_workers[index].Position))];
+        float reach=Math.Max(64,Footprint(site)+32);
+        if(!_blocked[CellOf(goal)] && _areas[CellOf(goal)]==area && GapSquared(goal,site.Position)<=reach*reach) return goal;
+        // A cliff, narrow alley or second construction can isolate just one
+        // work slot. Use a different reachable edge without crossing the wall.
+        int center=CellOf(site.Position),range=(int)Math.Ceiling(reach/Cell);
+        float best=float.MaxValue;
+        Vector2 candidate=goal;
+        for(int dy=-range;dy<=range;dy++)
+        for(int dx=-range;dx<=range;dx++)
         {
-            int area=_areas[CellOf(Access(_workers[index].Position))];
-            if(_areas[CellOf(requested)]==area) return requested;
-            int center=CellOf(site.Position);
-            float best=float.MaxValue;
-            Vector2 candidate=requested;
-            for(int dy=-6;dy<=6;dy++)
-            for(int dx=-6;dx<=6;dx++)
-            {
-                int c=CellIndex(center%_nx+dx,center/_nx+dy);
-                if(_areas[c]!=area || _blocked[c]) continue;
-                var point=CenterOf(c);
-                float score=GapSquared(point,requested);
-                if(score>=best || GapSquared(point,site.Position)>55*55) continue;
-                candidate=point;
-                best=score;
-            }
-            if(best<float.MaxValue) return candidate;
+            int cell=CellIndex(center%_nx+dx,center/_nx+dy);
+            if(_areas[cell]!=area || _blocked[cell]) continue;
+            var point=CenterOf(cell);
+            float score=GapSquared(point,requested);
+            if(score>=best || GapSquared(point,site.Position)>reach*reach) continue;
+            candidate=point;
+            best=score;
         }
-        return Access(LargeWorld?requested:SafeGoal(requested,false));
+        return candidate;
     }
 
     private void TickWorker(Worker worker, int index, double delta)
     {
         if (worker.MoveTarget is { } target)
         {
-            worker.Position = Travel(worker.Position, target, 112 * (float)delta, worker.Owner);
+            worker.Position = Travel(worker.Position, target, Units[worker.Job].Speed * (float)delta, worker.Owner);
             if (worker.Position == target || Gap(worker.Position,Access(target))<1)
             {
                 worker.MoveTarget = null;
@@ -582,7 +667,7 @@ public partial class Kuzua : Control
                 GapSquared(worker.Position,depot.Position)<(WarehouseRadius+15)*(WarehouseRadius+15))
                 return true;
             if (GapSquared(worker.Position,target)<225) return true;
-            worker.Position = Travel(worker.Position, target, 112 * (float)delta, worker.Owner);
+            worker.Position = Travel(worker.Position, target, Units[worker.Job].Speed * (float)delta, worker.Owner);
             return GapSquared(worker.Position, target) < 225;
         }
         if (worker.Amount > 0)
@@ -616,8 +701,9 @@ public partial class Kuzua : Control
         var materials = ConstructionMaterials(destination.Type);
         if (!destination.Ready && materials.All(i => destination.Stock[i.Good] >= i.Count))
         {
+            LeaveMine(worker);
             worker.Status = "Строит";
-            if (Move(WorkPoint(destination, index))) destination.Progress += delta;
+            if (Move(WorkPoint(destination, index))) destination.Progress += delta * ConstructionRate(worker.Owner);
             if (destination.Progress < BuildingSeconds(destination.Type)) return;
             foreach (var input in materials) destination.Stock[input.Good] -= input.Count;
             destination.Ready = true;
@@ -643,7 +729,7 @@ public partial class Kuzua : Control
         }
         int extracted = ExtractedGood(source.Type);
         bool gather = extracted >= 0;
-        var approach=WorkPoint(source,index);
+        var approach = IsMine(source.Type) ? MineStand(source, worker, 1) : WorkPoint(source,index);
         if(source.Type==SiteType.Forest && source.Remaining>0 && _surfaceMap==_map &&
             (Gap(approach,source.Position)>66 || _areas[CellOf(approach)]!=_areas[CellOf(Access(worker.Position))]))
         {
@@ -652,17 +738,24 @@ public partial class Kuzua : Control
             worker.Source=worker.Destination=null;
             return;
         }
-        if (!Move(approach, source)) return;
+        bool mine = IsMine(source.Type);
+        if (mine)
+        {
+            // Take a ticket on arrival, never when a distant order is issued.
+            if (!source.Miners.Contains(worker) && Gap(worker.Position,source.Position)>64 && !Move(approach, source)) return;
+        }
+        else if (!Move(approach, source)) return;
         var demand = RouteDemand(source, destination);
         var outstanding = demand.Where(i => destination.Stock[i.Good] + Incoming(i.Good) < i.Count).ToArray();
         if (outstanding.Length == 0)
         {
+            LeaveMine(worker);
             if (gather && !destination.Ready && destination.Type == SiteType.Warehouse &&
                 !_sites.Any(s => s.Owner == worker.Owner && s.Ready && s.Type == SiteType.Warehouse))
             {
                 var next = materials.Where(c => destination.Stock[c.Good]+Incoming(c.Good)<c.Count)
                     .SelectMany(c => _sites.Where(s => ExtractedGood(s.Type)==c.Good && s.Remaining>0 &&
-                        (!FogActive || SiteIntel(worker.Owner,_sites.IndexOf(s)) != null)))
+                        SiteIntel(worker.Owner,_sites.IndexOf(s)) != null))
                     .MinBy(s => GapSquared(s.Position,destination.Position));
                 if (next != null)
                 {
@@ -686,24 +779,29 @@ public partial class Kuzua : Control
                 NotifyShipment(worker.Owner, status, gather ? Cue.Done : Cue.Blocked);
             worker.Status = status;
             _alert = worker;
-            if (gather) worker.Destination = null;
+            if (gather)
+            {
+                LeaveMine(worker);
+                worker.Destination = null;
+            }
             return;
         }
+        if (mine && !EnterMine(source, worker, delta)) return;
         int needed = selected.Count - destination.Stock[resource] - Incoming(resource);
         worker.Status = gather ? "Добывает" : "Загружает";
         worker.Work += delta;
-        double workTime = gather ? GatherSeconds(source) : .35;
-        if (worker.Work < workTime) return;
-        if(gather && !ClaimOre(source))
-        {
-            worker.Work=workTime;
-            worker.Status="Ждёт мощности рудника";
-            return;
-        }
+        double workTime = gather ? GatherSeconds(source,worker.Owner) : .35;
+        if (worker.Work + .000001 < workTime) return;
+        if (mine) LeaveMine(worker);
         worker.Work = 0;
-        worker.Amount = Math.Min(gather ? 1 : 4, Math.Min(needed, available));
+        worker.Amount = Math.Min(gather ? 1 : HaulLimit(worker.Owner), Math.Min(needed, available));
         worker.Cargo = resource;
-        if (gather) source.Remaining -= worker.Amount;
+        worker.Status = $"Несёт {Goods[resource].ToLowerInvariant()} ×{worker.Amount}";
+        if (gather)
+        {
+            source.Remaining-=worker.Amount;
+            if(_league!=null) _league[worker.Owner-1].Mined[resource]+=worker.Amount;
+        }
         else source.Stock[resource] -= worker.Amount;
 
         int Incoming(int kind) => _workers.Where(w => w.Destination == destination && w.Cargo == kind).Sum(w => w.Amount);

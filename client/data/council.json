@@ -1,0 +1,14 @@
+{
+  "FirstBallotSeconds": 150,
+  "VoteSeconds": 90,
+  "TermSeconds": 210,
+  "RoadStone": 6,
+  "RoadPublic": 25,
+  "RoadSponsor": 50,
+  "GuildBoards": 4,
+  "GuildPublic": 10,
+  "GuildSponsor": 20,
+  "RouteStep": 20,
+  "RouteMax": 2,
+  "MinBasket": 4
+}
